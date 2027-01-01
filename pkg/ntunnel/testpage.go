@@ -10,6 +10,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// testPage 是隧道端点为 GET 请求或缺少必需参数的 POST 返回的 HTML 页面，
+// 仿照 Navicat 自带的隧道脚本：包含一张环境自检表，以及在浏览器端发起
+// actn=C 连接测试并解析二进制头/错误 block 的脚本。
 // testPage is the HTML page served by a tunnel endpoint for GET requests or
 // POSTs missing required parameters, mirroring Navicat's own tunnel scripts:
 // an environment self-check table plus a browser-side connection test that
@@ -24,12 +27,16 @@ type testPage struct {
 	rows      []testPageRow
 }
 
+// testPageRow 是自检表中的一行：描述、是否通过以及显示文本。
 type testPageRow struct {
 	desc string
 	succ bool
 	text string
 }
 
+// buildTestPage 按后端构建自检测试页，包含各驱动的可用性、Go 运行时版本与
+// 当前隧道脚本版本；SQLite 分支会实际打开内存库查询 sqlite_version() 以确认
+// 驱动可用。
 func buildTestPage(b Backend) *testPage {
 	switch b {
 	case MySQL:
@@ -98,6 +105,8 @@ func buildTestPage(b Backend) *testPage {
 	}
 }
 
+// render 生成测试页的完整 HTML：环境自检表加连接测试表单，表单字段随后端
+// 不同（SQLite 填 dbfile，其余填 host/port/login，Pgsql/Oracle 还带 db）。
 func (tp *testPage) render() string {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\">\n")
@@ -147,6 +156,8 @@ func (tp *testPage) render() string {
 	return b.String()
 }
 
+// defaultPort 返回该后端连接测试表单的默认端口：PostgreSQL 5432、
+// Oracle 1521，其余（MySQL）3306。
 func defaultPort(b Backend) string {
 	switch b {
 	case Pgsql:
@@ -158,6 +169,7 @@ func defaultPort(b Backend) string {
 	}
 }
 
+// testPageStyle 是测试页内联的 CSS，尽量保持与 Navicat 官方隧道测试页一致的观感。
 const testPageStyle = `<style type="text/css">
 		body{
 			margin: 30px;
@@ -221,6 +233,9 @@ const testPageStyle = `<style type="text/css">
 </style>
 `
 
+// testPageScript 是浏览器端连接测试脚本：把表单编码为 POST 发送 actn=C，
+// 解析响应头中的 errno（偏移 6 处的 u32 大端）以及偏移 16 之后的错误消息
+// block（getBlockStr 同时支持 1 字节长度与 0xFE+u32 两种前缀）。
 const testPageScript = `<script type="text/javascript">
 	function getInternetExplorerVersion(){
 		var ver = -1;

@@ -17,10 +17,16 @@ import (
 	"github.com/wzshiming/anyproxy/internal/config"
 )
 
+// defaultOracleService 是请求未携带 service name 或 SID 时使用的默认服务名，
+// 与 Oracle 常见的默认服务一致。
 // defaultOracleService is used when a request does not carry a service name
 // or SID; it matches Oracle's usual default service.
 const defaultOracleService = "ORCL"
 
+// handleOracle 处理一次 /ntunnel_ora.php 请求（anyproxy 扩展；Navicat 本身
+// 没有 Oracle HTTP 隧道）。POST 字段与线格式与 MySQL/PostgreSQL 隧道一致；
+// "db" 字段存放 Oracle service name，若带 "sid:" 前缀则按 SID 连接。
+// 驱动使用纯 Go 的 sijms/go-ora。
 // handleOracle serves one /ntunnel_ora.php request (an anyproxy extension;
 // Navicat itself has no Oracle HTTP tunnel). The POST fields and wire format
 // match the MySQL/PostgreSQL tunnel; "db" holds the Oracle service name (or
@@ -36,6 +42,7 @@ func handleOracle(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	action := get("actn")
 	decodeQueries(queries, get("encodeBase64") == "1")
 
+	// 连接参数取自 Navicat 的 POST 字段，host 缺省为 localhost。
 	host := strings.TrimSpace(get("host"))
 	if host == "" {
 		host = "localhost"
@@ -45,12 +52,14 @@ func handleOracle(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	pass := get("password")
 	service := strings.TrimSpace(get("db"))
 
+	// 主机白名单校验，拒绝不在 AllowedHosts 中的目标。
 	if !cfg.HostAllowed(host) {
 		logger.Printf("oracle: host %q not allowed", host)
 		p.errorResponse(versionOracle, 202, fmt.Sprintf("host %q is not allowed", host))
 		return
 	}
 	infoHost := host
+	// Oracle 监听器默认端口 1521；未指定 service 时使用 ORCL。
 	if port == "" {
 		port = "1521"
 	}
@@ -58,6 +67,7 @@ func handleOracle(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 		service = defaultOracleService
 	}
 
+	// 构造 go-ora 连接 URL，连接超时取自 ConnectTimeoutSec（默认 15s）。
 	dsn, err := oraDSN(host, port, service, user, pass, cfg.ConnectTimeoutSec)
 	if err != nil {
 		logger.Printf("oracle: build dsn %s:%s failed: %v", host, port, err)
@@ -71,6 +81,7 @@ func handleOracle(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 		return
 	}
 	defer db.Close()
+	// 每个请求只保持一条连接，保证会话级状态一致。
 	db.SetMaxOpenConns(1)
 
 	conn, err := db.Conn(ctx)
@@ -95,6 +106,9 @@ func handleOracle(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	}
 }
 
+// oraDSN 构造 go-ora 连接 URL：service 默认作为 Oracle Service Name 传给
+// BuildUrl；若带 "sid:" 前缀（大小写不敏感），则改为在 URL 上附加 SID 参数，
+// 以 Oracle SID 方式连接。端口必须先校验为整数，超时通过 TIMEOUT 选项传入。
 // oraDSN builds a go-ora connection URL. The service may be prefixed with
 // "sid:" to connect through an Oracle SID instead of a service name.
 func oraDSN(host, port, service, user, pass string, connectTimeoutSec int) (string, error) {
@@ -106,6 +120,7 @@ func oraDSN(host, port, service, user, pass string, connectTimeoutSec int) (stri
 	if connectTimeoutSec > 0 {
 		opts["TIMEOUT"] = strconv.Itoa(connectTimeoutSec)
 	}
+	// 选项需按请求构建，因为 BuildUrl 会遍历 map；对单条连接而言 URL 足够确定。
 	// Options must be built per request because BuildUrl iterates a map; the
 	// URL is deterministic enough for a single connection.
 	if strings.HasPrefix(strings.ToLower(service), "sid:") {
@@ -123,12 +138,15 @@ func oraDSN(host, port, service, user, pass string, connectTimeoutSec int) (stri
 	return go_ora.BuildUrl(host, p, service, user, pass, opts), nil
 }
 
+// oraConnInfoData 是 Oracle 连接信息（actn=C）的三个 block 内容。
 type oraConnInfoData struct {
 	host    string
 	proto   string
 	version string
 }
 
+// oraConnInfo 返回 actn=C 的连接信息 block：host:port、Oracle 协议版本 "1"，
+// 以及可用时的数据库 banner（先查 v$version，失败再查 v$instance）。
 // oraConnInfo returns the connection info blocks of actn=C: the host:port,
 // the Oracle protocol version ("1") and the database banner when available.
 func oraConnInfo(ctx context.Context, conn *sql.Conn, host, port string) oraConnInfoData {
@@ -148,6 +166,7 @@ func oraConnInfo(ctx context.Context, conn *sql.Conn, host, port string) oraConn
 	return out
 }
 
+// oraErrno 提取 Oracle 错误码（ORA-nnnnn）；传输层等其他错误统一按 202 处理。
 // oraErrno extracts the Oracle error code (ORA-nnnnn), defaulting to 202 for
 // transport or other errors.
 func oraErrno(err error) int {
@@ -161,6 +180,8 @@ func oraErrno(err error) int {
 	return 202
 }
 
+// runOracleQueries 依次执行每个查询并写入 resultset：返回行的语句走 Query，
+// 其余走 Exec；错误码来自 oraErrno；查询之间以 0x01/0x00 字节分隔。
 func runOracleQueries(ctx context.Context, p *protoWriter, logger *log.Logger, conn *sql.Conn, queries []string) {
 	for i, query := range queries {
 		if query == "" {
@@ -234,6 +255,9 @@ func runOracleQueries(ctx context.Context, p *protoWriter, logger *log.Logger, c
 	}
 }
 
+// oraFields 把 database/sql 列元数据转换为协议 field。Oracle 端点是 anyproxy
+// 扩展，因此类型码使用 Oracle 内部类型标识（TNSType 值），使线格式自描述；
+// 驱动给出的列长度优先于默认长度，超长按 2^32-1 处理。
 // oraFields converts database/sql column metadata to protocol fields. The
 // Oracle endpoint is an anyproxy extension so the type codes are the
 // Oracle internal type identifiers (TNSType values), which keeps the wire
@@ -263,6 +287,9 @@ func oraFields(names []string, types []*sql.ColumnType) []field {
 	return out
 }
 
+// oraTypeInfo 把 Oracle 数据库类型名（go-ora 的 ColumnTypeDatabaseTypeName
+// 使用 TNS 类型名，如 VARCHAR、NUMBER 或 TIMESTAMPTZ_DTY）映射为 Oracle 内部
+// 类型码与显示长度；SQL 层面的别名也一并接受，未知类型返回 0 与最大长度。
 // oraTypeInfo maps an Oracle database type name (as reported by go-ora's
 // ColumnTypeDatabaseTypeName, which uses TNS type names such as VARCHAR,
 // NUMBER or TIMESTAMPTZ_DTY) to an Oracle internal type code and display
@@ -341,6 +368,8 @@ func oraTypeInfo(name string) (typ uint32, length uint32) {
 	return typ, length
 }
 
+// readOracleRows 读取所有行，并把每个值转换为 Navicat 风格客户端期望的
+// 文本表示；列类型名用于时间格式的渲染。
 // readOracleRows reads rows and converts each value to the text representation
 // a Navicat-style client expects.
 func readOracleRows(rows *sql.Rows, numFields int, types []*sql.ColumnType) ([][]cell, error) {
@@ -369,6 +398,9 @@ func readOracleRows(rows *sql.Rows, numFields int, types []*sql.ColumnType) ([][
 	return data, rows.Err()
 }
 
+// oraValueToCell 把单个扫描值转换为线格式 cell。除标准的
+// string/int64/float64/time.Time/[]byte 外，go-ora 对字符/二进制列还可能返回
+// NVarChar、Clob、NClob、Blob（值或指针）类型，无效值均按 NULL 处理。
 // oraValueToCell converts one scanned value to a wire cell. go-ora may
 // return NVarChar, Clob, NClob and Blob values for character/binary columns
 // in addition to the standard string/int64/float64/time.Time/[]byte types.
@@ -427,6 +459,8 @@ func oraValueToCell(v any, typeName string) cell {
 	}
 }
 
+// oraFormatTime 按 Oracle 文本风格格式化 time.Time：DATE 与普通 TIMESTAMP
+// 不带时区，TIMESTAMPTZ 携带偏移量。
 // oraFormatTime formats a time.Time using the Oracle text style for the
 // column type: DATE and plain TIMESTAMP have no time zone, TIMESTAMPTZ
 // carries the offset.

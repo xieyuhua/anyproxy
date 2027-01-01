@@ -16,6 +16,9 @@ import (
 	"github.com/wzshiming/anyproxy/internal/config"
 )
 
+// handleMySQL 处理一次 ntunnel_mysql.php 请求。
+// 使用 go-sql-driver/mysql 连接目标 MySQL 服务器，按 actn 分派：
+// C 返回连接信息，Q 执行查询，未知动作返回空头。
 // handleMySQL serves one ntunnel_mysql.php request.
 func handleMySQL(ctx context.Context, p *protoWriter, logger *log.Logger, form map[string][]string, cfg *config.NTunnelConfig) {
 	get := func(key string) string {
@@ -28,6 +31,7 @@ func handleMySQL(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	action := get("actn")
 	decodeQueries(queries, get("encodeBase64") == "1")
 
+	// 连接参数取自 Navicat 的 POST 字段，host 缺省为 localhost。
 	host := strings.TrimSpace(get("host"))
 	if host == "" {
 		host = "localhost"
@@ -37,17 +41,21 @@ func handleMySQL(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	pass := get("password")
 	dbName := get("db")
 
+	// 主机白名单校验，拒绝不在 AllowedHosts 中的目标。
 	if !cfg.HostAllowed(host) {
 		logger.Printf("mysql: host %q not allowed", host)
 		p.errorResponse(versionMySQL, 202, fmt.Sprintf("host %q is not allowed", host))
 		return
 	}
 
+	// MySQL 默认端口 3306。
 	if port == "" {
 		port = "3306"
 	}
 	addr := net.JoinHostPort(host, port)
 
+	// 构造 go-sql-driver 配置：原生密码认证、utf8mb4 字符集，
+	// 连接超时来自配置 ConnectTimeoutSec（默认 15s）。
 	mcfg := mysql.NewConfig()
 	mcfg.User = user
 	mcfg.Passwd = pass
@@ -64,6 +72,7 @@ func handleMySQL(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 		p.errorResponse(versionMySQL, 202, err.Error())
 		return
 	}
+	// 每个请求只保持一条连接，保证会话状态（如连接级变量）连续。
 	db := sql.OpenDB(connector)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
@@ -96,12 +105,15 @@ func handleMySQL(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	}
 }
 
+// mysqlConnInfoData 是 MySQL 连接信息（actn=C）的三个 block 内容。
 type mysqlConnInfoData struct {
 	hostInfo string
 	proto    string
 	version  string
 }
 
+// mysqlConnInfo 模拟 PHP 脚本的 EchoConnInfo：host:port 加 " via TCP/IP"、
+// 协议版本与服务器版本；查询失败时保留默认值（协议 "10"、版本 "0"）。
 func mysqlConnInfo(ctx context.Context, conn *sql.Conn, addr string) (mysqlConnInfoData, error) {
 	out := mysqlConnInfoData{
 		hostInfo: addr + " via TCP/IP",
@@ -119,6 +131,8 @@ func mysqlConnInfo(ctx context.Context, conn *sql.Conn, addr string) (mysqlConnI
 	return out, nil
 }
 
+// runMySQLQueries 依次执行每个查询并写入 resultset：返回行的语句走 Query，
+// 其余走 Exec；查询之间以 0x01（还有后续）/0x00（最后一个）字节分隔。
 func runMySQLQueries(ctx context.Context, p *protoWriter, logger *log.Logger, conn *sql.Conn, queries []string) {
 	for i, query := range queries {
 		if query == "" {
@@ -195,11 +209,14 @@ func runMySQLQueries(ctx context.Context, p *protoWriter, logger *log.Logger, co
 	}
 }
 
+// mysqlInfo 返回无结果集语句的信息 block。PHP 脚本此处发送 mysqli_info()，
+// 但 go-sql-driver 不暴露该字符串，因此发送空 block（与 PHP 4.3 之前的行为一致）。
 // mysqlInfo returns the informational block of a statement without a result
 // set. The PHP script sends mysqli_info() there; go-sql-driver does not
 // expose that string, so an empty block (the pre-4.3 PHP behavior) is sent.
 func mysqlInfo(int) string { return "" }
 
+// mysqlErrno 提取 MySQL 错误号；传输层等其他错误统一按 2002（CR_CONN）处理。
 // mysqlErrno extracts the MySQL error number, defaulting to 2002 (CR_CONN)
 // for transport errors.
 func mysqlErrno(err error) int {
@@ -213,6 +230,9 @@ func mysqlErrno(err error) int {
 	return 2002
 }
 
+// mysqlFields 把 database/sql 的列元数据转换为协议中的 field：
+// 类型码、标志位与显示长度由 mysqlTypeInfo 映射，NOT NULL 标记为 1，
+// DECIMAL 的长度按精度 +2 估算并把小数位数打包进 flags 高位。
 // mysqlFields converts database/sql column metadata to protocol fields.
 func mysqlFields(names []string, types []*sql.ColumnType) []field {
 	out := make([]field, len(names))
@@ -241,6 +261,7 @@ func mysqlFields(names []string, types []*sql.ColumnType) []field {
 	return out
 }
 
+// MySQL 协议类型码（enum_field_types），与 ntunnel_mysql.php 中的常量对应。
 // MySQL protocol type codes (enum_field_types).
 const (
 	mysqlTypeDecimal    = 0
@@ -271,6 +292,9 @@ const (
 	mysqlTypeGeometry   = 255
 )
 
+// mysqlTypeInfo 把 go-sql-driver 的 DatabaseTypeName 映射为 MySQL 协议类型码、
+// 列标志位与显示长度；带 UNSIGNED 的类型追加 32 标志位，BLOB/二进制类型
+// 追加 128（BINARY_FLAG），TIMESTAMP/ENUM/SET 也有各自的标志位。
 // mysqlTypeInfo maps go-sql-driver's DatabaseTypeName to the MySQL protocol
 // type code, column flags and display length.
 func mysqlTypeInfo(name string) (typ int, flags uint32, length uint32) {
@@ -347,6 +371,8 @@ func mysqlTypeInfo(name string) (typ int, flags uint32, length uint32) {
 	return typ, flags, length
 }
 
+// valueToCell 把扫描出的 MySQL 值转换为线格式 cell：整数/浮点/bool/time.Time
+// 统一转为文本，[]byte 原样透传，nil 表示 NULL（时间精度保留到微秒）。
 // valueToCell converts one scanned MySQL value to a wire cell.
 func valueToCell(v any) cell {
 	switch x := v.(type) {
@@ -376,9 +402,12 @@ func valueToCell(v any) cell {
 	}
 }
 
+// readSQLRows 把查询的全部行读入线格式 cell，供 MySQL/PostgreSQL 这类
+// 通用后端使用（SQLite 使用自己带类型的读取器）。
 // readSQLRows reads all rows of a query into wire cells. It is shared by the
 // MySQL and PostgreSQL backends (SQLite has its own typed reader).
 func readSQLRows(rows *sql.Rows, numFields int) ([][]cell, error) {
+	// 预分配 values 与指针切片，循环内复用。
 	data := make([][]cell, 0, 16)
 	values := make([]any, numFields)
 	ptrs := make([]any, numFields)

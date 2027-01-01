@@ -18,6 +18,7 @@ import (
 	"github.com/wzshiming/anyproxy/internal/config"
 )
 
+// 用于判定目标文件类型的数据库文件签名，与 ntunnel_sqlite.php 一致。
 // Database file signatures used to classify the target file, matching
 // ntunnel_sqlite.php.
 const (
@@ -25,15 +26,17 @@ const (
 	sqlite3Signature = "SQLite format 3"
 )
 
+// 文件检测结果，对应 PHP 脚本中的 FileDoesNotExist 等常量。
 // DetectFileStatus results, mirroring the PHP script's FileDoesNotExist etc.
 const (
-	fileDoesNotExist   = iota // missing or not a regular file
-	fileCannotBeOpened        // exists but unreadable
-	fileIsSQLite2             // SQLite 2 format (unsupported)
-	fileIsSQLite3             // SQLite 3 format
-	fileIsInvalid             // encrypted or not a SQLite database
+	fileDoesNotExist   = iota // 文件不存在或不是普通文件（missing or not a regular file）
+	fileCannotBeOpened        // 文件存在但无法读取（exists but unreadable）
+	fileIsSQLite2             // SQLite 2 格式（不支持）（SQLite 2 format (unsupported)）
+	fileIsSQLite3             // SQLite 3 格式（SQLite 3 format）
+	fileIsInvalid             // 已加密或不是 SQLite 数据库（encrypted or not a SQLite database）
 )
 
+// statusName 返回文件检测状态的英文描述，用于日志输出。
 func statusName(status int) string {
 	switch status {
 	case fileDoesNotExist:
@@ -51,6 +54,8 @@ func statusName(status int) string {
 	}
 }
 
+// detectFileStatus 通过文件头几个字节判定 path 的类型：匹配 SQLite 2 签名、
+// 空文件或匹配 "SQLite format 3" 签名分别归类，其余视为无效/加密文件。
 // detectFileStatus classifies path by its first bytes.
 func detectFileStatus(path string) int {
 	info, err := os.Stat(path)
@@ -70,6 +75,7 @@ func detectFileStatus(path string) int {
 	switch {
 	case bytes.HasPrefix(buf, []byte(sqlite2Signature)):
 		return fileIsSQLite2
+	// 空文件也当作 SQLite 3（驱动打开时会新建库文件）。
 	case len(buf) == 0 || bytes.HasPrefix(buf, []byte(sqlite3Signature)):
 		return fileIsSQLite3
 	default:
@@ -77,6 +83,9 @@ func detectFileStatus(path string) int {
 	}
 }
 
+// sqlitePathToDSN 为普通文件系统路径构造 modernc.org/sqlite 的 DSN。
+// 驱动会在第一个 '?' 处切分 DSN（除非以 "file:" 开头），因此路径中含有
+// '?'、'#'、'%' 时必须转成 file: URI 并对这些字符做百分号编码。
 // sqlitePathToDSN builds a modernc.org/sqlite DSN for a plain filesystem
 // path. The driver splits the DSN on the first '?' (unless it starts with
 // "file:"), so a path containing '?' has to go through a file: URI.
@@ -91,6 +100,8 @@ func sqlitePathToDSN(path string) string {
 	return path
 }
 
+// handleSQLite 处理一次 ntunnel_sqlite.php 请求，并把完整响应负载写入 p。
+// SQLite 后端直接访问服务器上的数据库文件，路径受配置 SQLiteDir 限制。
 // handleSQLite serves one ntunnel_sqlite.php request. It writes the full
 // response payload into p.
 func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form map[string][]string, cfg *config.NTunnelConfig) {
@@ -111,7 +122,9 @@ func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 		p.errorResponse(versionSQLite, errno, msg)
 	}
 
+	// 动作：2 创建 SQLite2（不支持）、3 创建 SQLite3、C 连接测试、Q 查询。
 	action := get("actn")
+	// 建库动作必须带 version 参数，查询动作必须带查询列表。
 	if (action == "2" || action == "3") && !has("version") {
 		fail(202, "invalid parameters")
 		return
@@ -122,6 +135,7 @@ func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	}
 	decodeQueries(queries, get("encodeBase64") == "1")
 
+	// 路径白名单/目录限制校验，防止访问 SQLiteDir 之外的文件。
 	file := get("dbfile")
 	if err := cfg.CheckSQLitePath(file); err != nil {
 		fail(202, err.Error())
@@ -130,9 +144,10 @@ func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	status := detectFileStatus(file)
 	logger.Printf("sqlite: action=%q file=%q status=%s queries=%d", action, file, statusName(status), len(queries))
 
+	// 建库动作要求文件尚不存在，且只支持 SQLite3。
 	if action == "2" || action == "3" {
 		if status != fileDoesNotExist {
-			fail(202, "Datbase file exists already") // original script typo kept on purpose
+			fail(202, "Datbase file exists already") // 保留原脚本的拼写错误（original script typo kept on purpose）
 			return
 		}
 		if action == "2" {
@@ -143,6 +158,7 @@ func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 		return
 	}
 
+	// 其余动作根据文件状态处理。
 	switch status {
 	case fileDoesNotExist:
 		fail(202, "Database file does not exist")
@@ -157,6 +173,8 @@ func handleSQLite(ctx context.Context, p *protoWriter, logger *log.Logger, form 
 	}
 }
 
+// serveSQLite3 在单条 *sql.Conn 上打开 dbfile（使 changes()、
+// last_insert_rowid() 与事务行为与 PHP 脚本一致），并服务 actn C / 3 / Q。
 // serveSQLite3 opens dbfile on a single *sql.Conn (so changes(),
 // last_insert_rowid() and transactions behave like the PHP script) and
 // serves actn C / 3 / Q.
@@ -168,6 +186,7 @@ func serveSQLite3(ctx context.Context, p *protoWriter, logger *log.Logger, actio
 		return
 	}
 	defer db.Close()
+	// 每个请求只保持一条连接，保证会话级状态（changes() 等）正确。
 	db.SetMaxOpenConns(1)
 
 	conn, err := db.Conn(ctx)
@@ -188,8 +207,10 @@ func serveSQLite3(ctx context.Context, p *protoWriter, logger *log.Logger, actio
 		}
 		logger.Printf("sqlite: connected, version %s", version)
 		p.header(versionSQLite, 0)
+		// SQLite 的连接信息三个 block 都填库版本。
 		p.connInfo(version, version, version)
 	case "3":
+		// 新建数据库后执行 VACUUM 初始化文件头。
 		if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
 			logger.Printf("sqlite: VACUUM on new database failed: %v", err)
 		}
@@ -211,6 +232,7 @@ func serveSQLite3(ctx context.Context, p *protoWriter, logger *log.Logger, actio
 	}
 }
 
+// sqliteVersion 返回连接上的 SQLite 库版本（SELECT sqlite_version()）。
 func sqliteVersion(ctx context.Context, conn *sql.Conn) (string, error) {
 	var version string
 	if err := conn.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&version); err != nil {
@@ -219,6 +241,9 @@ func sqliteVersion(ctx context.Context, conn *sql.Conn) (string, error) {
 	return version, nil
 }
 
+// runSQLiteQueries 依次执行每个查询：一律走 Query（SQLite 的 Exec 也会返回
+// 结果），每个值随后附带 u32 存储类型码；changes()/last_insert_rowid()
+// 提供影响行数与最后插入 ID。
 func runSQLiteQueries(ctx context.Context, p *protoWriter, logger *log.Logger, conn *sql.Conn, queries []string) {
 	for i, query := range queries {
 		if query == "" {
@@ -287,6 +312,7 @@ func runSQLiteQueries(ctx context.Context, p *protoWriter, logger *log.Logger, c
 	}
 }
 
+// readSQLiteRows 把查询的全部行读入带存储类型码的 cell。
 func readSQLiteRows(rows *sql.Rows, numFields int) ([][]cell, error) {
 	data := make([][]cell, 0, 16)
 	values := make([]any, numFields)
@@ -307,6 +333,9 @@ func readSQLiteRows(rows *sql.Rows, numFields int) ([][]cell, error) {
 	return data, rows.Err()
 }
 
+// makeCell 把驱动值映射为线格式字节与 SQLite 存储类型：
+// NULL->5、int64->INTEGER(1)、float64->FLOAT(2)、string/time->TEXT(3)、
+// []byte->BLOB(4)。
 // makeCell maps a driver value to its wire bytes and SQLite storage class:
 // NULL->5, int64->INTEGER(1), float64->FLOAT(2), string/time->TEXT(3),
 // []byte->BLOB(4).
@@ -334,6 +363,8 @@ func makeCell(v any) cell {
 	}
 }
 
+// sqliteChanges 返回连接上的 changes() 与 last_insert_rowid()。即使语句失败
+// 它们也保留之前的值，与 PHP 的 SQLite3::changes()/lastInsertRowID() 行为一致。
 // sqliteChanges returns the connection's changes() and last_insert_rowid().
 // Even after a failed statement they keep the previous values, matching the
 // PHP SQLite3::changes()/lastInsertRowID() behavior.
@@ -345,6 +376,8 @@ func sqliteChanges(ctx context.Context, conn *sql.Conn) (int64, int64) {
 	return affected, insertID
 }
 
+// sqliteErrCode 提取 SQLite 错误码（modernc 的错误实现了 Code() int）；
+// 取不到时回退为 1（SQLITE_ERROR）。
 // sqliteErrCode extracts the SQLite error code (modernc's error implements
 // Code() int); falls back to 1 (SQLITE_ERROR).
 func sqliteErrCode(err error) int {
@@ -355,6 +388,7 @@ func sqliteErrCode(err error) int {
 	return 1
 }
 
+// sqlForLog 截断过长的 SQL（超过 400 字节）用于日志输出，避免日志刷屏。
 func sqlForLog(query string) string {
 	if len(query) <= 400 {
 		return query

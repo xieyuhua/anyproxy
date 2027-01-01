@@ -17,6 +17,8 @@ import (
 	"github.com/wzshiming/anyproxy/internal/config"
 )
 
+// handlePgsql 处理一次 ntunnel_pgsql.php 请求。POST 字段与线格式与 MySQL
+// 隧道完全一致，只是后端换成 PostgreSQL（lib/pq 驱动）。
 // handlePgsql serves one ntunnel_pgsql.php request. Its POST fields and wire
 // format are identical to the MySQL tunnel; only the backend differs.
 func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form map[string][]string, cfg *config.NTunnelConfig) {
@@ -30,6 +32,7 @@ func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	action := get("actn")
 	decodeQueries(queries, get("encodeBase64") == "1")
 
+	// 连接参数取自 Navicat 的 POST 字段，host 缺省为 localhost。
 	host := strings.TrimSpace(get("host"))
 	if host == "" {
 		host = "localhost"
@@ -39,12 +42,14 @@ func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	pass := get("password")
 	dbName := get("db")
 
+	// 主机白名单校验，拒绝不在 AllowedHosts 中的目标。
 	if !cfg.HostAllowed(host) {
 		logger.Printf("pgsql: host %q not allowed", host)
 		p.errorResponse(versionPgsql, 202, fmt.Sprintf("host %q is not allowed", host))
 		return
 	}
 	infoHost := host
+	// PostgreSQL 默认端口 5432；未指定库名时连接 template1（与 PHP 脚本一致）。
 	if port == "" {
 		port = "5432"
 	}
@@ -52,6 +57,7 @@ func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 		dbName = "template1"
 	}
 
+	// 使用 lib/pq 的 key=value DSN，连接超时取自 ConnectTimeoutSec（默认 15s）。
 	dsn := pgDSN(host, port, user, pass, dbName, cfg.ConnectTimeoutSec)
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -60,6 +66,7 @@ func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 		return
 	}
 	defer db.Close()
+	// 每个请求只保持一条连接，保证会话级状态一致。
 	db.SetMaxOpenConns(1)
 
 	conn, err := db.Conn(ctx)
@@ -84,6 +91,9 @@ func handlePgsql(ctx context.Context, p *protoWriter, logger *log.Logger, form m
 	}
 }
 
+// pgDSN 构造 lib/pq 风格的 key=value 连接串：值用单引号包裹并转义反斜杠
+// 与单引号，避免空格和特殊字符破坏解析；固定 sslmode=disable，并附加
+// 可选 connect_timeout。
 // pgDSN builds a lib/pq key=value connection string. Values are single
 // quoted with backslash escaping so spaces and special characters survive.
 func pgDSN(host, port, user, pass, dbName string, connectTimeoutSec int) string {
@@ -106,12 +116,17 @@ func pgDSN(host, port, user, pass, dbName string, connectTimeoutSec int) string 
 	return strings.Join(parts, " ")
 }
 
+// pgConnInfoData 是 PostgreSQL 连接信息（actn=C）的三个 block 内容。
 type pgConnInfoData struct {
 	host    string
 	proto   string
 	version string
 }
 
+// pgConnInfo 复现 PHP 脚本的 EchoConnInfo：主机、协议版本 "3" 与数字形式的
+// 服务器版本。current_setting('server_version_num') 与 PHP 从
+// pg_version()["server"] 推导出的数字一致；老版本服务器退回到解析
+// SHOW server_version。
 // pgConnInfo reproduces the PHP script's EchoConnInfo: host, protocol "3",
 // and the numeric server version. current_setting('server_version_num')
 // is the exact number the PHP script derives from pg_version()["server"];
@@ -134,6 +149,9 @@ func pgConnInfo(ctx context.Context, conn *sql.Conn, host string) pgConnInfoData
 	return out
 }
 
+// pgVersionInt 把类似 "15.3" 或 "9.6.24" 的 PostgreSQL 版本字符串转换为
+// server_version_num 形式：PostgreSQL 10 起为 major*10000+minor，
+// 之前为 major*10000+minor*100+patch；无法解析时返回 0。
 // pgVersionInt converts a PostgreSQL version string like "15.3" or "9.6.24"
 // into server_version_num form: major*10000+minor since PostgreSQL 10,
 // major*10000+minor*100+patch before. Returns 0 when unparsable.
@@ -145,6 +163,7 @@ func pgVersionInt(server string) int {
 		return 0
 	}
 	minor, rest2, ok2 := cutVersion(rest)
+	// PostgreSQL 10 起版本号不再区分次版本意义，公式简化为 major*10000+minor。
 	if major >= 10 {
 		return major*10000 + minor
 	}
@@ -158,6 +177,8 @@ func pgVersionInt(server string) int {
 	return major*10000 + minor*100 + patch
 }
 
+// cutVersion 从 s 开头（可带一个前导 '.'）解析一个十进制数，返回数值、
+// 剩余字符串以及是否解析成功。
 func cutVersion(s string) (int, string, bool) {
 	s = strings.TrimPrefix(s, ".")
 	i := 0
@@ -171,6 +192,8 @@ func cutVersion(s string) (int, string, bool) {
 	return n, s[i:], true
 }
 
+// runPgsqlQueries 依次执行每个查询并写入 resultset：返回行的语句走 Query，
+// 其余走 Exec；错误码统一为 1（PHP 脚本同样使用 1）。
 func runPgsqlQueries(ctx context.Context, p *protoWriter, logger *log.Logger, conn *sql.Conn, queries []string) {
 	for i, query := range queries {
 		if query == "" {
@@ -244,6 +267,9 @@ func runPgsqlQueries(ctx context.Context, p *protoWriter, logger *log.Logger, co
 	}
 }
 
+// pgTypeInfo 把 PostgreSQL 类型名（lib/pq 返回小写的 pg_type.typname）
+// 映射为 PHP 脚本 EchoFieldsHeader 使用的 OID 类型码与字段长度；
+// 未知类型返回 0，长度取无符号 32 位最大值。
 // pgTypeInfo maps a PostgreSQL type name (lib/pq returns the lower-case
 // pg_type.typname) to the OID-based type code and field size used by the
 // PHP script's EchoFieldsHeader.
@@ -351,6 +377,8 @@ func pgTypeInfo(name string) (typ uint32, length uint32) {
 	return typ, length
 }
 
+// pgFields 把 database/sql 列元数据转换为协议 field；当类型码未映射出
+// 长度时，若驱动给出了列长度则采用（超长/未知按 MaxUint32 处理）。
 func pgFields(names []string, types []*sql.ColumnType) []field {
 	out := make([]field, len(names))
 	for i, name := range names {
@@ -372,6 +400,9 @@ func pgFields(names []string, types []*sql.ColumnType) []field {
 	return out
 }
 
+// readPgsqlRows 读取所有行，并把每个值转换为 PHP 客户端（pg_fetch_row）
+// 会看到的文本表示，这正是 Navicat 所期望的格式；列类型名用于 bytea 十六进制
+// 与时间格式的渲染。
 // readPgsqlRows reads rows and converts each value to the text representation
 // a PHP client (pg_fetch_row) would see, which is what Navicat expects.
 func readPgsqlRows(rows *sql.Rows, names []string, types []*sql.ColumnType) ([][]cell, error) {
@@ -401,6 +432,8 @@ func readPgsqlRows(rows *sql.Rows, names []string, types []*sql.ColumnType) ([][
 	return data, rows.Err()
 }
 
+// pgValueToCell 把单个扫描值转换为线格式 cell：bool 用 PostgreSQL 的
+// "t"/"f"，bytea 用 \x 十六进制，time.Time 按列类型格式化，nil 表示 NULL。
 func pgValueToCell(v any, typeName string) cell {
 	switch x := v.(type) {
 	case nil:
@@ -431,6 +464,8 @@ func pgValueToCell(v any, typeName string) cell {
 	}
 }
 
+// pgFormatTime 按 PostgreSQL 文本输出风格格式化 time.Time，格式取决于列类型：
+// date、time、timetz、timestamptz 各有不同格式，默认带纳秒精度。
 // pgFormatTime formats a time.Time in PostgreSQL's text output style for the
 // given column type.
 func pgFormatTime(t time.Time, typeName string) string {
@@ -448,6 +483,8 @@ func pgFormatTime(t time.Time, typeName string) string {
 	}
 }
 
+// pgHostForInfo 从 host 中取主机部分：若形如 host:port 则拆分，否则去掉
+// IPv6 方括号。
 // pgHostForInfo trims an IPv6 bracket if present.
 func pgHostForInfo(host string) string {
 	host = strings.TrimSpace(host)
