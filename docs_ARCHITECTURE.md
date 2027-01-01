@@ -3,7 +3,7 @@
 ```
 anyproxy/
 ├── cmd/anyproxy/          # 程序入口（flag、信号处理、服务启动编排）
-├── pkg/                   # 可被外部复用的公共包
+├── pkg/                   # 可被外部复用的公共包（每个子包均有 README，见 pkg/README.md）
 │   ├── anyproxy/          # 代理核心：多协议复用（cmux）、连接调度、优雅退出
 │   ├── forward/           # 高性能 TCP 端口转发 + 负载均衡
 │   ├── guard/             # IP 白名单/黑名单/每 IP 并发限制

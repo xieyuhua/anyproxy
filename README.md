@@ -55,16 +55,17 @@ balancing, access logs and IP whitelist.
 
 ```
 cmd/anyproxy/        entrypoint (flags, signals, lifecycle)
-pkg/anyproxy/        proxy core: cmux protocol multiplexing, graceful shutdown
-pkg/proxies/         http / socks4 / socks5 / ssh / shadowsocks + registry
-pkg/pprof/           pprof protocol
-pkg/forward/         high-performance TCP forwarding + load balancing
-pkg/guard/           IP whitelist/blocklist + per-IP connection limit
-pkg/iptables/        iptables/ipset block, list, unblock + port limit chain
-pkg/ntunnel/         Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite / Oracle extension)
-pkg/portlimit/       per-listen-port connection rate limits
-pkg/ratelimit/       token-bucket rate limiting (rate + burst)
-pkg/service/         autostart: systemd / launchd / Windows SCM
+pkg/                 reusable packages (per-package docs in pkg/README.md)
+  anyproxy/          proxy core: cmux protocol multiplexing, graceful shutdown
+  proxies/           http / socks4 / socks5 / ssh / shadowsocks + registry
+  pprof/             pprof protocol
+  forward/           high-performance TCP forwarding + load balancing
+  guard/             IP whitelist/blocklist + per-IP connection limit
+  iptables/          iptables/ipset block, list, unblock + port limit chain
+  ntunnel/           Navicat HTTP tunnel (MySQL / PostgreSQL / SQLite / Oracle extension)
+  portlimit/         per-listen-port connection rate limits
+  ratelimit/         token-bucket rate limiting (rate + burst)
+  service/           autostart: systemd / launchd / Windows SCM
 internal/accesslog/  in-memory access log ring
 internal/admin/      embedded web panel + REST API + static assets
 internal/config/     config model, validation, JSON persistence
