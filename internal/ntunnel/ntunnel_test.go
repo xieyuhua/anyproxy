@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	go_ora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/network"
+
 	"github.com/wzshiming/anyproxy/internal/config"
 )
 
@@ -743,6 +746,7 @@ func TestMySQLAndPgsqlHostRestriction(t *testing.T) {
 	}{
 		{"mysql", MySQL, "3306"},
 		{"pgsql", Pgsql, "5432"},
+		{"ora", Oracle, "1521"},
 	} {
 		th := newTestHandler(tc.b, &config.NTunnelConfig{
 			AllowedHosts:      []string{"db.internal.example"},
@@ -767,6 +771,7 @@ func TestMySQLAndPgsqlTestPagesAndConnectFailure(t *testing.T) {
 	}{
 		{"mysql", MySQL, versionMySQL, 2002},
 		{"pgsql", Pgsql, versionPgsql, 202},
+		{"ora", Oracle, versionOracle, 202},
 	} {
 		th := newTestHandler(tc.b, &config.NTunnelConfig{TimeoutSec: 10, ConnectTimeoutSec: 1})
 
@@ -781,6 +786,17 @@ func TestMySQLAndPgsqlTestPagesAndConnectFailure(t *testing.T) {
 		}
 		if tc.b == Pgsql && !strings.Contains(body, `id="db"`) {
 			t.Errorf("pgsql test page missing db input")
+		}
+		if tc.b == Oracle {
+			if !strings.Contains(body, `id="db"`) {
+				t.Errorf("oracle test page missing service name input")
+			}
+			if !strings.Contains(body, `placeholder="1521"`) {
+				t.Errorf("oracle test page missing default port 1521")
+			}
+			if !strings.Contains(body, "Oracle HTTP Tunnel Tester") {
+				t.Errorf("oracle test page title missing")
+			}
 		}
 		if tc.b == MySQL && strings.Contains(body, `id="db"`) {
 			t.Errorf("mysql test page should not have db input")
@@ -808,6 +824,114 @@ func TestMySQLAndPgsqlTestPagesAndConnectFailure(t *testing.T) {
 		if msg := r.block(t); msg == "" {
 			t.Fatalf("%s expected non-empty error message", tc.name)
 		}
+	}
+}
+
+func TestOracleDSN(t *testing.T) {
+	dsn, err := oraDSN("db.example.com", "1521", "ORCL", "scott", "tiger", 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"oracle://scott:tiger@db.example.com:1521/ORCL", "TIMEOUT=15"} {
+		if !strings.Contains(dsn, want) {
+			t.Errorf("service dsn %q missing %q", dsn, want)
+		}
+	}
+
+	// A "sid:" prefix selects SID based connections.
+	dsn, err = oraDSN("127.0.0.1", "1521", "sid:XE", "scott", "tiger", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "SID=XE") || strings.Contains(dsn, "TIMEOUT=") {
+		t.Errorf("sid dsn = %q", dsn)
+	}
+
+	if _, err := oraDSN("127.0.0.1", "not-a-port", "ORCL", "u", "p", 0); err == nil {
+		t.Error("invalid port should fail")
+	}
+	if _, err := oraDSN("127.0.0.1", "1521", "sid:  ", "u", "p", 0); err == nil {
+		t.Error("empty sid should fail")
+	}
+}
+
+func TestOracleTypeInfo(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  uint32
+	}{
+		{"NUMBER", 2},
+		{"VARCHAR", 9},
+		{"VARCHAR2", 9},
+		{"NVARCHAR2", 1},
+		{"DATE", 12},
+		{"TIMESTAMP", 187},
+		{"TIMESTAMPTZ_DTY", 181},
+		{"CLOB", 112},
+		{"BLOB", 113},
+		{"RAW", 23},
+		{"ROWID", 11},
+		{"unknown_type", 0},
+	}
+	for _, tc := range cases {
+		if typ, _ := oraTypeInfo(tc.name); typ != tc.typ {
+			t.Errorf("oraTypeInfo(%q) = %d want %d", tc.name, typ, tc.typ)
+		}
+	}
+}
+
+func TestOracleValueToCell(t *testing.T) {
+	if c := oraValueToCell(nil, "VARCHAR"); !c.isNull {
+		t.Error("nil should be null")
+	}
+	if c := oraValueToCell(int64(42), "NUMBER"); string(c.value) != "42" {
+		t.Errorf("int = %q", c.value)
+	}
+	if c := oraValueToCell(1.5, "NUMBER"); string(c.value) != "1.5" {
+		t.Errorf("float = %q", c.value)
+	}
+	if c := oraValueToCell("hi", "VARCHAR"); string(c.value) != "hi" {
+		t.Errorf("string = %q", c.value)
+	}
+	if c := oraValueToCell([]byte{0x01, 0x02}, "RAW"); !bytes.Equal(c.value, []byte{0x01, 0x02}) {
+		t.Errorf("raw = %v", c.value)
+	}
+	if c := oraValueToCell(go_ora.Clob{String: "clob", Valid: true}, "CLOB"); string(c.value) != "clob" {
+		t.Errorf("clob = %q", c.value)
+	}
+	if c := oraValueToCell(go_ora.NClob{String: "nclob", Valid: true}, "NCLOB"); string(c.value) != "nclob" {
+		t.Errorf("nclob = %q", c.value)
+	}
+	if c := oraValueToCell(go_ora.Blob{Data: []byte{9}, Valid: true}, "BLOB"); !bytes.Equal(c.value, []byte{9}) {
+		t.Errorf("blob = %v", c.value)
+	}
+	if c := oraValueToCell(go_ora.Clob{Valid: false}, "CLOB"); !c.isNull {
+		t.Error("invalid clob should be null")
+	}
+	if c := oraValueToCell(go_ora.NVarChar("nv"), "NVARCHAR2"); string(c.value) != "nv" {
+		t.Errorf("nvarchar = %q", c.value)
+	}
+	ts := time.Date(2024, 5, 6, 7, 8, 9, 123000000, time.UTC)
+	if c := oraValueToCell(ts, "DATE"); string(c.value) != "2024-05-06 07:08:09" {
+		t.Errorf("date = %q", c.value)
+	}
+	if c := oraValueToCell(ts, "TIMESTAMP"); string(c.value) != "2024-05-06 07:08:09.123" {
+		t.Errorf("timestamp = %q", c.value)
+	}
+	if c := oraValueToCell(ts, "TIMESTAMPTZ"); string(c.value) != "2024-05-06 07:08:09.123+00:00" {
+		t.Errorf("timestamptz = %q", c.value)
+	}
+}
+
+func TestOracleErrno(t *testing.T) {
+	if got := oraErrno(nil); got != 0 {
+		t.Fatalf("nil errno = %d", got)
+	}
+	if got := oraErrno(&network.OracleError{ErrCode: 942}); got != 942 {
+		t.Fatalf("oracle errno = %d", got)
+	}
+	if got := oraErrno(io.ErrUnexpectedEOF); got != 202 {
+		t.Fatalf("generic errno = %d", got)
 	}
 }
 

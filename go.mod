@@ -5,6 +5,7 @@ go 1.18
 require (
 	github.com/go-sql-driver/mysql v1.8.1
 	github.com/lib/pq v1.10.9
+	github.com/sijms/go-ora/v2 v2.8.5
 	github.com/wzshiming/cmux v0.3.3
 	github.com/wzshiming/httpproxy v0.5.5
 	github.com/wzshiming/shadowsocks v0.4.0

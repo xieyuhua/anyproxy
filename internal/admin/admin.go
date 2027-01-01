@@ -260,6 +260,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("/ntunnel_mysql.php", ntunnel.NewHTTPHandler(ntunnel.MySQL, tunnelOpts))
 	mux.Handle("/ntunnel_pgsql.php", ntunnel.NewHTTPHandler(ntunnel.Pgsql, tunnelOpts))
 	mux.Handle("/ntunnel_sqlite.php", ntunnel.NewHTTPHandler(ntunnel.SQLite, tunnelOpts))
+	// Oracle is an anyproxy extension (Navicat has no Oracle HTTP tunnel).
+	mux.Handle("/ntunnel_ora.php", ntunnel.NewHTTPHandler(ntunnel.Oracle, tunnelOpts))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

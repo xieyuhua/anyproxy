@@ -40,7 +40,9 @@
       <h2>Navicat HTTP 通道</h2>
       <p class="hint">
         开启后可在 Navicat 的 HTTP 通道中填写本服务地址，通过管理面板端口访问
-        MySQL / PostgreSQL / SQLite 数据库。HTTP 认证使用上方管理员账号密码。
+        MySQL / PostgreSQL / SQLite 数据库；同时提供 Oracle 兼容端点（Navicat
+        官方无 Oracle HTTP 通道，此端点为 anyproxy 扩展，复用同一协议格式，数据库名
+        填 Service Name 或 <code>sid:&lt;SID&gt;</code>）。HTTP 认证使用上方管理员账号密码。
       </p>
       <div class="grid-form">
         <label>启用 Navicat HTTP 通道
@@ -56,7 +58,7 @@
         <label>连接超时 (秒) <input v-model.number="form.ntConnectTimeout" type="number" min="1" /></label>
       </div>
       <p class="hint">
-        通道地址：<code>/ntunnel_mysql.php</code>、<code>/ntunnel_pgsql.php</code>、<code>/ntunnel_sqlite.php</code>
+        通道地址：<code>/ntunnel_mysql.php</code>、<code>/ntunnel_pgsql.php</code>、<code>/ntunnel_sqlite.php</code>、<code>/ntunnel_ora.php</code>
       </p>
       <div class="actions">
         <button @click="save">保存设置</button>

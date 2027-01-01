@@ -33,7 +33,7 @@ func ntunnelPost(t *testing.T, c *http.Client, rawURL string, form url.Values) (
 func TestNTunnelRequiresAuthWithBasicChallenge(t *testing.T) {
 	_, ts := newTestServer(t)
 	client := &http.Client{}
-	for _, path := range []string{"/ntunnel_mysql.php", "/ntunnel_pgsql.php", "/ntunnel_sqlite.php"} {
+	for _, path := range []string{"/ntunnel_mysql.php", "/ntunnel_pgsql.php", "/ntunnel_sqlite.php", "/ntunnel_ora.php"} {
 		resp, err := client.Get(ts.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -71,7 +71,7 @@ func TestNTunnelBasicAuthFlow(t *testing.T) {
 	}
 
 	// Test pages render for every backend.
-	for _, path := range []string{"/ntunnel_mysql.php", "/ntunnel_pgsql.php", "/ntunnel_sqlite.php"} {
+	for _, path := range []string{"/ntunnel_mysql.php", "/ntunnel_pgsql.php", "/ntunnel_sqlite.php", "/ntunnel_ora.php"} {
 		resp, body := do(http.MethodGet, path)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s code=%d want 200", path, resp.StatusCode)
@@ -211,6 +211,80 @@ func TestNTunnelConfigRoundTripAndValidation(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled code=%d want 404", resp.StatusCode)
+	}
+
+	// Oracle endpoint is disabled together with the other tunnel endpoints.
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/ntunnel_ora.php", nil)
+	req.SetBasicAuth("admin", "secret")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("oracle disabled code=%d want 404", resp.StatusCode)
+	}
+}
+
+func TestNTunnelOracleConnectFailure(t *testing.T) {
+	s, ts := newTestServer(t)
+	cfg := s.Config()
+	cfg.NTunnel.TimeoutSec = 10
+	cfg.NTunnel.ConnectTimeoutSec = 1
+	cfg.NTunnel.AllowedHosts = []string{"127.0.0.1"}
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/config", strings.NewReader(mustJSON(t, cfg)))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("admin", "secret")
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put config code=%d", resp.StatusCode)
+	}
+
+	// A closed port yields a protocol error header with errno 202 and an
+	// Oracle-format error message block.
+	postReq, err := http.NewRequest(http.MethodPost, ts.URL+"/ntunnel_ora.php", strings.NewReader(url.Values{
+		"actn": {"C"}, "host": {"127.0.0.1"}, "port": {"1"}, "login": {"scott"}, "password": {"tiger"}, "db": {"ORCL"},
+	}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.SetBasicAuth("admin", "secret")
+	resp, err = client.Do(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("oracle connect code=%d", resp.StatusCode)
+	}
+	if len(body) < 17 {
+		t.Fatalf("oracle response too short: %d bytes", len(body))
+	}
+	if magic := binary.BigEndian.Uint32(body[0:4]); magic != 1111 {
+		t.Fatalf("oracle magic=%d", magic)
+	}
+	if version := binary.BigEndian.Uint16(body[4:6]); version != 203 {
+		t.Fatalf("oracle version=%d", version)
+	}
+	if errno := binary.BigEndian.Uint32(body[6:10]); errno == 0 {
+		t.Fatalf("oracle errno=0, expected failure")
+	}
+	msgLen := int(body[16])
+	if msgLen == 0 || 17+msgLen > len(body) {
+		t.Fatalf("oracle error message block invalid: len=%d body=%d", msgLen, len(body))
+	}
+	if msg := string(body[17 : 17+msgLen]); msg == "" {
+		t.Fatal("oracle error message is empty")
 	}
 }
 

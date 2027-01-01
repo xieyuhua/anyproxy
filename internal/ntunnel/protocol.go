@@ -1,6 +1,8 @@
 // Package ntunnel implements Navicat's HTTP tunnel protocol on top of the
 // admin HTTP listener, compatible with Navicat's own server scripts
-// (ntunnel_mysql.php, ntunnel_pgsql.php and ntunnel_sqlite.php).
+// (ntunnel_mysql.php, ntunnel_pgsql.php and ntunnel_sqlite.php) plus an
+// anyproxy-specific Oracle endpoint (/ntunnel_ora.php) that reuses the same
+// wire format.
 //
 // All integers in the protocol are big-endian. A response starts with a
 // 16-byte header (u32 magic 1111, u16 tunnel script version, u32 errno,
@@ -20,6 +22,9 @@ const (
 	versionMySQL  = 206
 	versionPgsql  = 203
 	versionSQLite = 203
+	// versionOracle is an anyproxy extension: Navicat ships no Oracle tunnel
+	// script, so the Oracle endpoint reuses the pgsql/sqlite version numbering.
+	versionOracle = 203
 )
 
 // SQLite value type codes (SQLite3Result::columnType).

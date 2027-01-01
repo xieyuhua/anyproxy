@@ -41,11 +41,14 @@ balancing, access logs and IP whitelist.
   login throttling) plus HTTP Basic / Bearer token.
   The panel settings let you configure the proxy account/password
   separately from the listen address (saved as `user:pass@host:port`).
-- **Navicat HTTP Tunnel** (MySQL / PostgreSQL / SQLite): Navicat's HTTP channel
-  can reach databases through the admin listener at `/ntunnel_mysql.php`,
-  `/ntunnel_pgsql.php` and `/ntunnel_sqlite.php` using HTTP Basic auth with
-  the admin credentials; backend host allowlist, SQLite directory and query
-  timeouts are configurable in the panel (`ntunnel` config section)
+- **Navicat HTTP Tunnel** (MySQL / PostgreSQL / SQLite, plus an Oracle
+  extension): Navicat's HTTP channel can reach databases through the admin
+  listener at `/ntunnel_mysql.php`, `/ntunnel_pgsql.php` and
+  `/ntunnel_sqlite.php` using HTTP Basic auth with the admin credentials;
+  `/ntunnel_ora.php` is an anyproxy extension that speaks the same protocol for
+  Oracle (Navicat has no official Oracle HTTP tunnel). Backend host allowlist,
+  SQLite directory and query timeouts are configurable in the panel (`ntunnel`
+  config section)
 - JSON config (`config.json`), hot-reload of forward rules and whitelist
 
 ## Project layout
@@ -62,7 +65,7 @@ internal/connlog/    proxy conn wrapper: whitelist/limit/access log
 internal/forward/    high-performance TCP forwarding + load balancing
 internal/guard/      IP whitelist/blocklist + per-IP connection limit
 internal/iptables/   iptables/ipset block, list, unblock
-internal/ntunnel/    Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite)
+internal/ntunnel/    Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite / Oracle extension)
 internal/service/    autostart: systemd / launchd / Windows SCM
 web/                 Vue 3 + Vite admin frontend (builds into internal/admin/static)
 configs/             config template
@@ -161,11 +164,18 @@ the HTTP channel and set:
 | MySQL | `http://<admin-host>:2323/ntunnel_mysql.php` |
 | PostgreSQL | `http://<admin-host>:2323/ntunnel_pgsql.php` |
 | SQLite | `http://<admin-host>:2323/ntunnel_sqlite.php` |
+| Oracle (extension) | `http://<admin-host>:2323/ntunnel_ora.php` |
 
 HTTP authentication uses the admin username/password (Basic auth). The
 endpoints share the admin listen address and its IP allowlist; if the tunnel
 is disabled (`ntunnel.enabled: false`) they return 404. Browsing any endpoint
 with valid credentials shows a small test page.
+
+Navicat's official HTTP tunneling supports only MySQL / PostgreSQL / SQLite /
+MariaDB. The Oracle endpoint is an anyproxy extension that reuses the same
+wire protocol and Basic auth: `db` takes an Oracle Service Name (or `sid:<SID>`
+to connect by SID), the default port is 1521, and it uses the pure-Go
+`sijms/go-ora` driver (no Oracle Instant Client needed).
 
 ## Build
 

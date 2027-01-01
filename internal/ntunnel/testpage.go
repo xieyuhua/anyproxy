@@ -60,6 +60,20 @@ func buildTestPage(b Backend) *testPage {
 				{"Current tunnel file version", true, fmt.Sprintf("%d.%02d", versionPgsql/100, versionPgsql%100)},
 			},
 		}
+	case Oracle:
+		return &testPage{
+			backend:   Oracle,
+			version:   versionOracle,
+			title:     "Oracle HTTP Tunnel Tester",
+			heading:   "Oracle HTTP Tunnel",
+			subtitle:  "anyproxy Oracle extension of the Navicat HTTP tunnel",
+			copyright: "anyproxy Navicat HTTP Tunnel",
+			rows: []testPageRow{
+				{"[Oracle] Oracle driver available", true, "Yes (sijms/go-ora)"},
+				{"Go runtime version", true, runtime.Version()},
+				{"Current tunnel file version", true, fmt.Sprintf("%d.%02d", versionOracle/100, versionOracle%100)},
+			},
+		}
 	default:
 		libVersion := ""
 		if db, err := sql.Open("sqlite", ":memory:"); err == nil {
@@ -121,6 +135,9 @@ func (tp *testPage) render() string {
 		if tp.backend == Pgsql {
 			b.WriteString("\t\t<tr class=\"mysql\"><td>Initial Database:</td><td><input type=text id=\"db\" placeholder=\"template1\"></td></tr>\n")
 		}
+		if tp.backend == Oracle {
+			b.WriteString("\t\t<tr class=\"mysql\"><td>Service Name / SID:</td><td><input type=text id=\"db\" placeholder=\"ORCL\"></td></tr>\n")
+		}
 		b.WriteString("\t\t<tr class=\"mysql\"><td>Username:</td><td><input type=text id=\"login\" placeholder=\"\"></td></tr>\n")
 		b.WriteString("\t\t<tr class=\"mysql\"><td>Password:</td><td><input type=password id=\"password\" placeholder=\"\"></td></tr>\n")
 	}
@@ -131,10 +148,14 @@ func (tp *testPage) render() string {
 }
 
 func defaultPort(b Backend) string {
-	if b == Pgsql {
+	switch b {
+	case Pgsql:
 		return "5432"
+	case Oracle:
+		return "1521"
+	default:
+		return "3306"
 	}
-	return "3306"
 }
 
 const testPageStyle = `<style type="text/css">

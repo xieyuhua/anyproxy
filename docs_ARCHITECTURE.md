@@ -19,7 +19,7 @@ anyproxy/
 │   ├── forward/           # 高性能 TCP 端口转发 + 负载均衡
 │   ├── guard/             # IP 白名单/黑名单/每 IP 并发限制
 │   ├── iptables/          # iptables + ipset 拦截、查看、解封
-│   ├── ntunnel/           # Navicat HTTP 隧道（MySQL / PostgreSQL / SQLite 协议兼容）
+│   ├── ntunnel/           # Navicat HTTP 隧道（MySQL / PostgreSQL / SQLite 协议兼容，另含 Oracle 扩展）
 │   └── service/           # 开机自启（systemd / launchd / Windows SCM）
 ├── web/                   # Vue 3 + Vite 管理前端（构建产物写入 internal/admin/static）
 ├── configs/               # 配置模板（config.json）

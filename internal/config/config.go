@@ -49,13 +49,14 @@ type Config struct {
 	// rules applied through the dedicated iptables chain (Linux).
 	PortLimits []PortLimit `json:"portLimits,omitempty"`
 	// NTunnel configures the built-in Navicat HTTP tunnel endpoints
-	// (/ntunnel_mysql.php, /ntunnel_pgsql.php, /ntunnel_sqlite.php).
+	// (/ntunnel_mysql.php, /ntunnel_pgsql.php, /ntunnel_sqlite.php and the
+	// anyproxy Oracle extension /ntunnel_ora.php).
 	NTunnel NTunnelConfig `json:"ntunnel"`
 }
 
 // NTunnelConfig configures the Navicat HTTP tunnel endpoints that let a
-// Navicat client reach MySQL / PostgreSQL / SQLite through the admin HTTP
-// listener.
+// Navicat client reach MySQL / PostgreSQL / SQLite (and, through the
+// anyproxy extension endpoint, Oracle) via the admin HTTP listener.
 type NTunnelConfig struct {
 	// Enabled toggles the tunnel endpoints. Missing enabled means true.
 	Enabled *bool `json:"enabled,omitempty"`

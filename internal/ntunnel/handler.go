@@ -19,6 +19,7 @@ const (
 	MySQL Backend = iota
 	Pgsql
 	SQLite
+	Oracle
 )
 
 func (b Backend) version() uint16 {
@@ -27,6 +28,8 @@ func (b Backend) version() uint16 {
 		return versionMySQL
 	case Pgsql:
 		return versionPgsql
+	case Oracle:
+		return versionOracle
 	default:
 		return versionSQLite
 	}
@@ -42,7 +45,8 @@ type Options struct {
 	Logger *log.Logger
 }
 
-// Handler serves one Navicat HTTP tunnel endpoint (mysql, pgsql or sqlite).
+// Handler serves one Navicat HTTP tunnel endpoint (mysql, pgsql, sqlite or
+// oracle).
 type Handler struct {
 	backend Backend
 	opts    Options
@@ -152,6 +156,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handleMySQL(ctx, p, logger, r.PostForm, cfg)
 	case Pgsql:
 		handlePgsql(ctx, p, logger, r.PostForm, cfg)
+	case Oracle:
+		handleOracle(ctx, p, logger, r.PostForm, cfg)
 	default:
 		handleSQLite(ctx, p, logger, r.PostForm, cfg)
 	}
@@ -163,6 +169,8 @@ func logBackend(b Backend) string {
 		return "ntunnel-mysql"
 	case Pgsql:
 		return "ntunnel-pgsql"
+	case Oracle:
+		return "ntunnel-ora"
 	default:
 		return "ntunnel-sqlite"
 	}
