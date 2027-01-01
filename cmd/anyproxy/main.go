@@ -17,15 +17,15 @@ import (
 	"github.com/wzshiming/anyproxy/internal/admin"
 	"github.com/wzshiming/anyproxy/internal/config"
 	"github.com/wzshiming/anyproxy/internal/connlog"
-	"github.com/wzshiming/anyproxy/internal/guard"
-	"github.com/wzshiming/anyproxy/internal/service"
 	"github.com/wzshiming/anyproxy/pkg/anyproxy"
 	"github.com/wzshiming/anyproxy/pkg/forward"
+	"github.com/wzshiming/anyproxy/pkg/guard"
 	"github.com/wzshiming/anyproxy/pkg/iptables"
 	"github.com/wzshiming/anyproxy/pkg/portlimit"
 	_ "github.com/wzshiming/anyproxy/pkg/pprof"
 	_ "github.com/wzshiming/anyproxy/pkg/proxies"
 	"github.com/wzshiming/anyproxy/pkg/proxies/shadowsocks"
+	"github.com/wzshiming/anyproxy/pkg/service"
 )
 
 var version = "dev"

@@ -13,8 +13,8 @@ import (
 
 	"github.com/wzshiming/anyproxy/internal/accesslog"
 	"github.com/wzshiming/anyproxy/internal/config"
-	"github.com/wzshiming/anyproxy/internal/guard"
 	"github.com/wzshiming/anyproxy/pkg/forward"
+	"github.com/wzshiming/anyproxy/pkg/guard"
 )
 
 func newTestServer(t *testing.T) (*Server, *httptest.Server) {

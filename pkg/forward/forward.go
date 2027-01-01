@@ -18,8 +18,8 @@ import (
 	"github.com/wzshiming/anyproxy/internal/accesslog"
 	"github.com/wzshiming/anyproxy/internal/actives"
 	"github.com/wzshiming/anyproxy/internal/config"
-	"github.com/wzshiming/anyproxy/internal/ratelimit"
 	"github.com/wzshiming/anyproxy/pkg/portlimit"
+	"github.com/wzshiming/anyproxy/pkg/ratelimit"
 )
 
 // IPMatcher matches client IPs against allow/deny lists of IPs and CIDRs.
