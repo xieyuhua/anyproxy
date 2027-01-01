@@ -1,0 +1,52 @@
+{
+  "proxyURL": "user:pass@0.0.0.0:1080",
+  "admin": {
+    "listen": "0.0.0.0:2323",
+    "username": "admin",
+    "password": "change-me"
+  },
+  "forwards": [
+    {
+      "name": "web-lb",
+      "listen": "0.0.0.0:9000",
+      "targets": ["127.0.0.1:8080", "127.0.0.1:8081"],
+      "strategy": "leastconn",
+      "enabled": true,
+      "rateLimitKBps": 0,
+      "whitelist": ["127.0.0.1 本地", "192.168.0.0/16 内网"]
+    }
+  ],
+  "whitelist": [],
+  "blocked": [],
+  "maxConnsPerIP": 0,
+  "accessLogCapacity": 2000,
+  "dialTimeoutMs": 5000,
+  "rateLimitKBps": 0,
+  "portRateLimits": [
+    { "listen": "1080", "rateLimitKBps": 512 },
+    { "listen": "0.0.0.0:9000", "rateLimitKBps": 2048 }
+  ],
+  "portLimits": [
+    {
+      "id": "l1",
+      "name": "ssh-bruteforce",
+      "protocol": "tcp",
+      "port": 22,
+      "mode": "hashlimit",
+      "rate": 20,
+      "burst": 40,
+      "action": "drop",
+      "enabled": false
+    },
+    {
+      "id": "l2",
+      "name": "web-connlimit",
+      "protocol": "tcp",
+      "port": 9000,
+      "mode": "connlimit",
+      "connLimit": 100,
+      "action": "drop",
+      "enabled": false
+    }
+  ]
+}

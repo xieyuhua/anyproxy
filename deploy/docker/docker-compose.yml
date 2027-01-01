@@ -1,0 +1,14 @@
+services:
+  anyproxy:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: anyproxy:latest
+    container_name: anyproxy
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./config.json:/etc/anyproxy/config.json
+    command: ["-config", "/etc/anyproxy/config.json"]

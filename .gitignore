@@ -13,3 +13,11 @@
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
+
+# Build output and local runtime artifacts
+/dist/
+/config.json
+
+# Frontend deps
+web/node_modules/
+web/package-lock.json
