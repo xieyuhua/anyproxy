@@ -5,21 +5,21 @@ anyproxy/
 ├── cmd/anyproxy/          # 程序入口（flag、信号处理、服务启动编排）
 ├── pkg/                   # 可被外部复用的公共包
 │   ├── anyproxy/          # 代理核心：多协议复用（cmux）、连接调度、优雅退出
-│   ├── proxies/          # 协议实现（http / socks4 / socks5 / ssh / shadowsocks）及注册表
+│   ├── forward/           # 高性能 TCP 端口转发 + 负载均衡
+│   ├── iptables/          # iptables + ipset 拦截、查看、解封与独立链端口限流
+│   ├── ntunnel/           # Navicat HTTP 隧道（MySQL / PostgreSQL / SQLite 协议兼容，另含 Oracle 扩展）
+│   ├── portlimit/         # 按端口限速解析（端口→KB/s）
+│   ├── proxies/           # 协议实现（http / socks4 / socks5 / ssh / shadowsocks）及注册表
 │   └── pprof/             # pprof 调试协议
 ├── internal/              # 仅本项目可用（Go internal 约束）
 │   ├── auth/              # 管理员密码 bcrypt 哈希与登录限流
 │   ├── accesslog/         # 内存环形访问日志（代理 + 转发连接）
 │   ├── actives/           # 活跃连接追踪（总览实时连接与端口映射）
-│   ├── portlimit/         # 按端口限速解析（端口→KB/s）
 │   ├── ratelimit/         # 令牌桶限速（rate + burst）
 │   ├── admin/             # 内嵌 Web 管理面板 + REST API + 静态资源
 │   ├── config/            # 配置模型、校验、JSON 持久化
 │   ├── connlog/           # 代理连接包装：白名单/限流/访问日志
-│   ├── forward/           # 高性能 TCP 端口转发 + 负载均衡
 │   ├── guard/             # IP 白名单/黑名单/每 IP 并发限制
-│   ├── iptables/          # iptables + ipset 拦截、查看、解封
-│   ├── ntunnel/           # Navicat HTTP 隧道（MySQL / PostgreSQL / SQLite 协议兼容，另含 Oracle 扩展）
 │   └── service/           # 开机自启（systemd / launchd / Windows SCM）
 ├── web/                   # Vue 3 + Vite 管理前端（构建产物写入 internal/admin/static）
 ├── configs/               # 配置模板（config.json）
@@ -34,9 +34,12 @@ anyproxy/
 
 - `cmd/anyproxy`：只做参数解析与生命周期编排，不包含业务逻辑。
 - `web/`：Vue 3 单页管理面板，`npm run build` 输出到 `internal/admin/static` 后由 Go embed 打进二进制。
-- `pkg/*`：稳定的公共能力；`pkg/anyproxy` 是代理核心，`pkg/proxies` 通过 `init()` 注册协议。
-- `internal/*`：运维能力（管理面板、转发、安全、日志、服务安装），模块之间单向依赖：
-  `admin` → `forward`/`guard`/`iptables`/`ntunnel`/`config`；`forward` → `guard`/`accesslog`/`config`；`ntunnel` → `config`。
+- `pkg/*`：稳定的公共能力：`pkg/anyproxy` 是代理核心，`pkg/proxies` 通过 `init()` 注册协议；
+  `pkg/forward`（TCP 转发 + 负载均衡）、`pkg/iptables`（拦截与端口限流）、`pkg/ntunnel`
+  （Navicat HTTP 隧道）、`pkg/portlimit`（按端口限速）可被独立复用。
+- `internal/*`：仅服务本程序的管理与运行时能力（管理面板、配置、安全、连接包装、日志、服务安装），
+  模块之间单向依赖：`admin` → `pkg/forward`/`pkg/iptables`/`pkg/ntunnel`/`pkg/portlimit`/`internal/config`；
+  `pkg/forward` → `pkg/portlimit`/`internal/config`；`pkg/ntunnel` → `internal/config`。
 
 ## 常用命令
 

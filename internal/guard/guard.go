@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wzshiming/anyproxy/internal/forward"
+	"github.com/wzshiming/anyproxy/pkg/forward"
 )
 
 // Guard is a concurrency-safe IP guard.

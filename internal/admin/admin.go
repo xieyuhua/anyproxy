@@ -23,11 +23,11 @@ import (
 	"github.com/wzshiming/anyproxy/internal/actives"
 	"github.com/wzshiming/anyproxy/internal/auth"
 	"github.com/wzshiming/anyproxy/internal/config"
-	"github.com/wzshiming/anyproxy/internal/forward"
 	"github.com/wzshiming/anyproxy/internal/guard"
-	"github.com/wzshiming/anyproxy/internal/iptables"
-	"github.com/wzshiming/anyproxy/internal/ntunnel"
-	"github.com/wzshiming/anyproxy/internal/portlimit"
+	"github.com/wzshiming/anyproxy/pkg/forward"
+	"github.com/wzshiming/anyproxy/pkg/iptables"
+	"github.com/wzshiming/anyproxy/pkg/ntunnel"
+	"github.com/wzshiming/anyproxy/pkg/portlimit"
 )
 
 // Server is the admin HTTP server.

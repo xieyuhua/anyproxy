@@ -58,14 +58,15 @@ cmd/anyproxy/        entrypoint (flags, signals, lifecycle)
 pkg/anyproxy/        proxy core: cmux protocol multiplexing, graceful shutdown
 pkg/proxies/         http / socks4 / socks5 / ssh / shadowsocks + registry
 pkg/pprof/           pprof protocol
+pkg/forward/         high-performance TCP forwarding + load balancing
+pkg/iptables/        iptables/ipset block, list, unblock + port limit chain
+pkg/ntunnel/         Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite / Oracle extension)
+pkg/portlimit/       per-listen-port connection rate limits
 internal/accesslog/  in-memory access log ring
 internal/admin/      embedded web panel + REST API + static assets
 internal/config/     config model, validation, JSON persistence
 internal/connlog/    proxy conn wrapper: whitelist/limit/access log
-internal/forward/    high-performance TCP forwarding + load balancing
 internal/guard/      IP whitelist/blocklist + per-IP connection limit
-internal/iptables/   iptables/ipset block, list, unblock
-internal/ntunnel/    Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite / Oracle extension)
 internal/service/    autostart: systemd / launchd / Windows SCM
 web/                 Vue 3 + Vite admin frontend (builds into internal/admin/static)
 configs/             config template

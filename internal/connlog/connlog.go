@@ -12,8 +12,8 @@ import (
 	"github.com/wzshiming/anyproxy/internal/accesslog"
 	"github.com/wzshiming/anyproxy/internal/actives"
 	"github.com/wzshiming/anyproxy/internal/guard"
-	"github.com/wzshiming/anyproxy/internal/portlimit"
 	"github.com/wzshiming/anyproxy/internal/ratelimit"
+	"github.com/wzshiming/anyproxy/pkg/portlimit"
 )
 
 // Options configures the proxy connection wrapper.
