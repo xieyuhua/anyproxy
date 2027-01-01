@@ -49,7 +49,7 @@
             <td class="mono">{{ c.listen }}</td>
             <td class="mono">{{ c.target || '-' }}</td>
             <td>{{ c.rule || '-' }}</td>
-            <td class="mono">{{ formatMs(c.durationMs) }}</td>
+            <td class="mono">{{ formatElapsed(c.durationMs) }}</td>
             <td class="mono">{{ formatBytes(c.bytesIn) }} / {{ formatBytes(c.bytesOut) }}</td>
           </tr>
         </tbody>
@@ -92,7 +92,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { formatBytes, formatDuration } from '@/utils/format'
+import { formatBytes, formatDuration, formatElapsed } from '@/utils/format'
 
 const props = defineProps({ state: { type: Object, default: null } })
 const stats = computed(() => props.state?.forwardStats || [])
@@ -105,15 +105,6 @@ function kindLabel(k) {
 function kindClass(k) {
   return { proxy: 'ok', forward: '', admin: 'error' }[k] || ''
 }
-function formatMs(ms) {
-  ms = Number(ms || 0)
-  if (ms < 1000) return `${ms.toFixed(0)}ms`
-  const s = ms / 1000
-  if (s < 60) return `${s.toFixed(1)}s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.floor(s % 60)}s`
-}
-
 const cards = computed(() => {
   const st = props.state
   if (!st) return []

@@ -48,6 +48,195 @@ type Config struct {
 	// PortLimits is the HAProxy-style packet/connection level port limit
 	// rules applied through the dedicated iptables chain (Linux).
 	PortLimits []PortLimit `json:"portLimits,omitempty"`
+	// NTunnel configures the built-in Navicat HTTP tunnel endpoints
+	// (/ntunnel_mysql.php, /ntunnel_pgsql.php, /ntunnel_sqlite.php).
+	NTunnel NTunnelConfig `json:"ntunnel"`
+}
+
+// NTunnelConfig configures the Navicat HTTP tunnel endpoints that let a
+// Navicat client reach MySQL / PostgreSQL / SQLite through the admin HTTP
+// listener.
+type NTunnelConfig struct {
+	// Enabled toggles the tunnel endpoints. Missing enabled means true.
+	Enabled *bool `json:"enabled,omitempty"`
+	// AllowedHosts restricts which database hosts a tunnel request may
+	// connect to. Entries may be IPs, CIDRs, hostnames or "*.suffix"
+	// wildcards. Empty means no restriction.
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	// SQLiteDir, when non-empty, restricts Navicat SQLite database files to
+	// this directory (server-side path).
+	SQLiteDir string `json:"sqliteDir,omitempty"`
+	// TimeoutSec is the per-request query timeout in seconds (default 600).
+	TimeoutSec int `json:"timeoutSec,omitempty"`
+	// ConnectTimeoutSec is the database connect timeout in seconds (default 15).
+	ConnectTimeoutSec int `json:"connectTimeoutSec,omitempty"`
+}
+
+// IsEnabled reports whether the tunnel endpoints are enabled. Missing
+// enabled means true.
+func (n NTunnelConfig) IsEnabled() bool {
+	return n.Enabled == nil || *n.Enabled
+}
+
+// Normalize fills the tunnel defaults and trims the list fields. Negative
+// timeouts are left untouched so Validate can reject them.
+func (n *NTunnelConfig) Normalize() {
+	if n.TimeoutSec == 0 {
+		n.TimeoutSec = 600
+	}
+	if n.ConnectTimeoutSec == 0 {
+		n.ConnectTimeoutSec = 15
+	}
+	n.SQLiteDir = strings.TrimSpace(n.SQLiteDir)
+	if len(n.AllowedHosts) > 0 {
+		var out []string
+		for _, h := range n.AllowedHosts {
+			if h = strings.TrimSpace(h); h != "" {
+				out = append(out, h)
+			}
+		}
+		n.AllowedHosts = out
+	}
+}
+
+// Validate checks the tunnel settings.
+func (n NTunnelConfig) Validate() error {
+	if n.TimeoutSec < 0 {
+		return errors.New("ntunnel.timeoutSec must be >= 0")
+	}
+	if n.ConnectTimeoutSec < 0 {
+		return errors.New("ntunnel.connectTimeoutSec must be >= 0")
+	}
+	for _, p := range n.AllowedHosts {
+		if err := validateHostPattern(strings.TrimSpace(p)); err != nil {
+			return fmt.Errorf("ntunnel.allowedHosts: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateHostPattern(p string) error {
+	if p == "" {
+		return errors.New("empty host pattern")
+	}
+	if p == "*" {
+		return nil
+	}
+	if strings.HasPrefix(p, "*.") {
+		rest := p[2:]
+		if rest == "" || strings.ContainsAny(rest, " \t\r\n/*:") || !validHostname(rest) {
+			return fmt.Errorf("invalid host pattern %q", p)
+		}
+		return nil
+	}
+	if strings.Contains(p, "/") {
+		if _, _, err := net.ParseCIDR(p); err != nil {
+			return fmt.Errorf("invalid CIDR %q", p)
+		}
+		return nil
+	}
+	if net.ParseIP(p) != nil {
+		return nil
+	}
+	if strings.ContainsAny(p, " \t\r\n/:") || !validHostname(p) {
+		return fmt.Errorf("invalid host pattern %q", p)
+	}
+	return nil
+}
+
+func validHostname(h string) bool {
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// HostAllowed reports whether a tunnel request may connect to host. An empty
+// AllowedHosts list allows every host. Hostnames are matched
+// case-insensitively; IPs also match CIDR entries.
+func (n NTunnelConfig) HostAllowed(host string) bool {
+	if len(n.AllowedHosts) == 0 {
+		return true
+	}
+	h := strings.TrimSpace(host)
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		return false
+	}
+	ip := net.ParseIP(h)
+	lower := strings.ToLower(strings.TrimSuffix(h, "."))
+	for _, raw := range n.AllowedHosts {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return true
+		}
+		if strings.HasPrefix(p, "*.") {
+			base := strings.ToLower(strings.TrimSuffix(p[2:], "."))
+			if lower == base || strings.HasSuffix(lower, "."+base) {
+				return true
+			}
+			continue
+		}
+		if ip != nil {
+			if strings.Contains(p, "/") {
+				if _, nw, err := net.ParseCIDR(p); err == nil && nw.Contains(ip) {
+					return true
+				}
+				continue
+			}
+			if pip := net.ParseIP(p); pip != nil && pip.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if lower == strings.ToLower(strings.TrimSuffix(p, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckSQLitePath verifies that a Navicat SQLite database file path stays
+// inside SQLiteDir when configured. Empty SQLiteDir allows every path.
+func (n NTunnelConfig) CheckSQLitePath(file string) error {
+	dir := strings.TrimSpace(n.SQLiteDir)
+	if dir == "" {
+		return nil
+	}
+	if strings.TrimSpace(file) == "" {
+		return errors.New("sqlite file path is empty")
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("invalid sqliteDir %q: %w", dir, err)
+	}
+	absFile, err := filepath.Abs(file)
+	if err != nil {
+		return fmt.Errorf("invalid sqlite file path %q: %w", file, err)
+	}
+	rel, err := filepath.Rel(absDir, absFile)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("sqlite file %q is outside sqliteDir %q", file, dir)
+	}
+	return nil
 }
 
 // PortRateLimit binds a per-connection rate limit (KB/s) to a listen port.
@@ -205,6 +394,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("portRateLimits[%d]: rateLimitKBps must be >= 0", i)
 		}
 	}
+	if err := c.NTunnel.Validate(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -218,6 +410,7 @@ func Default() *Config {
 		},
 		AccessLogCapacity: 2000,
 		DialTimeoutMs:     5000,
+		NTunnel:           NTunnelConfig{TimeoutSec: 600, ConnectTimeoutSec: 15},
 	}
 }
 
@@ -253,6 +446,7 @@ func (c *Config) Normalize() {
 	if c.DialTimeoutMs <= 0 {
 		c.DialTimeoutMs = def.DialTimeoutMs
 	}
+	c.NTunnel.Normalize()
 	for i := range c.Forwards {
 		c.Forwards[i].Name = strings.TrimSpace(c.Forwards[i].Name)
 		c.Forwards[i].Listen = strings.TrimSpace(c.Forwards[i].Listen)
@@ -315,6 +509,7 @@ func (c *Config) Sanitized() *Config {
 	cp.Blocked = append([]string(nil), c.Blocked...)
 	cp.PortRateLimits = append([]PortRateLimit(nil), c.PortRateLimits...)
 	cp.PortLimits = append([]PortLimit(nil), c.PortLimits...)
+	cp.NTunnel.AllowedHosts = append([]string(nil), c.NTunnel.AllowedHosts...)
 	return &cp
 }
 

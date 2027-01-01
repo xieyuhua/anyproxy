@@ -41,6 +41,11 @@ balancing, access logs and IP whitelist.
   login throttling) plus HTTP Basic / Bearer token.
   The panel settings let you configure the proxy account/password
   separately from the listen address (saved as `user:pass@host:port`).
+- **Navicat HTTP Tunnel** (MySQL / PostgreSQL / SQLite): Navicat's HTTP channel
+  can reach databases through the admin listener at `/ntunnel_mysql.php`,
+  `/ntunnel_pgsql.php` and `/ntunnel_sqlite.php` using HTTP Basic auth with
+  the admin credentials; backend host allowlist, SQLite directory and query
+  timeouts are configurable in the panel (`ntunnel` config section)
 - JSON config (`config.json`), hot-reload of forward rules and whitelist
 
 ## Project layout
@@ -57,6 +62,7 @@ internal/connlog/    proxy conn wrapper: whitelist/limit/access log
 internal/forward/    high-performance TCP forwarding + load balancing
 internal/guard/      IP whitelist/blocklist + per-IP connection limit
 internal/iptables/   iptables/ipset block, list, unblock
+internal/ntunnel/    Navicat HTTP tunnel protocol (MySQL / PostgreSQL / SQLite)
 internal/service/    autostart: systemd / launchd / Windows SCM
 web/                 Vue 3 + Vite admin frontend (builds into internal/admin/static)
 configs/             config template
@@ -106,6 +112,13 @@ See [`config.example.json`](config.example.json). Key parts:
   "blocked": ["10.0.0.5"],
   "maxConnsPerIP": 0,
   "rateLimitKBps": 0,
+  "ntunnel": {
+    "enabled": true,
+    "allowedHosts": ["127.0.0.1", "10.0.0.0/8", "*.example.com"],
+    "sqliteDir": "",
+    "timeoutSec": 600,
+    "connectTimeoutSec": 15
+  },
   "portRateLimits": [
     { "listen": "1080", "rateLimitKBps": 512 },
     { "listen": "0.0.0.0:9000", "rateLimitKBps": 2048 }
@@ -131,6 +144,28 @@ See [`config.example.json`](config.example.json). Key parts:
 - `maxConnsPerIP: 0` means unlimited.
 - Forward rules and whitelist edits in the panel take effect immediately;
   changing `proxyURL`, admin listen or credentials requires a restart.
+- `ntunnel`: `enabled` defaults to `true`; `allowedHosts` empty means any
+  database host, otherwise accepts IP, CIDR, hostname or `*.suffix` wildcard;
+  `sqliteDir` confines SQLite files to that directory; `timeoutSec` /
+  `connectTimeoutSec` bound queries and dials.
+
+## Navicat HTTP Tunnel
+
+The admin listener also serves Navicat's HTTP tunnel endpoints, so Navicat
+can reach MySQL / PostgreSQL / SQLite databases through HTTP without direct
+network access to the database ports. In Navicat's connection settings enable
+the HTTP channel and set:
+
+| Database | URL |
+|----------|-----|
+| MySQL | `http://<admin-host>:2323/ntunnel_mysql.php` |
+| PostgreSQL | `http://<admin-host>:2323/ntunnel_pgsql.php` |
+| SQLite | `http://<admin-host>:2323/ntunnel_sqlite.php` |
+
+HTTP authentication uses the admin username/password (Basic auth). The
+endpoints share the admin listen address and its IP allowlist; if the tunnel
+is disabled (`ntunnel.enabled: false`) they return 404. Browsing any endpoint
+with valid credentials shows a small test page.
 
 ## Build
 

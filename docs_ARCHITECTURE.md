@@ -19,6 +19,7 @@ anyproxy/
 │   ├── forward/           # 高性能 TCP 端口转发 + 负载均衡
 │   ├── guard/             # IP 白名单/黑名单/每 IP 并发限制
 │   ├── iptables/          # iptables + ipset 拦截、查看、解封
+│   ├── ntunnel/           # Navicat HTTP 隧道（MySQL / PostgreSQL / SQLite 协议兼容）
 │   └── service/           # 开机自启（systemd / launchd / Windows SCM）
 ├── web/                   # Vue 3 + Vite 管理前端（构建产物写入 internal/admin/static）
 ├── configs/               # 配置模板（config.json）
@@ -35,7 +36,7 @@ anyproxy/
 - `web/`：Vue 3 单页管理面板，`npm run build` 输出到 `internal/admin/static` 后由 Go embed 打进二进制。
 - `pkg/*`：稳定的公共能力；`pkg/anyproxy` 是代理核心，`pkg/proxies` 通过 `init()` 注册协议。
 - `internal/*`：运维能力（管理面板、转发、安全、日志、服务安装），模块之间单向依赖：
-  `admin` → `forward`/`guard`/`iptables`/`config`；`forward` → `guard`/`accesslog`/`config`。
+  `admin` → `forward`/`guard`/`iptables`/`ntunnel`/`config`；`forward` → `guard`/`accesslog`/`config`；`ntunnel` → `config`。
 
 ## 常用命令
 

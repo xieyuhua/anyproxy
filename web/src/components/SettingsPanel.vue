@@ -34,6 +34,33 @@
       <div class="actions">
         <button @click="save">保存设置</button>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>Navicat HTTP 通道</h2>
+      <p class="hint">
+        开启后可在 Navicat 的 HTTP 通道中填写本服务地址，通过管理面板端口访问
+        MySQL / PostgreSQL / SQLite 数据库。HTTP 认证使用上方管理员账号密码。
+      </p>
+      <div class="grid-form">
+        <label>启用 Navicat HTTP 通道
+          <span><input v-model="form.ntEnabled" type="checkbox" /> 开启</span>
+        </label>
+        <label>允许的数据库主机 (逗号或换行分隔，留空不限制)
+          <input v-model="form.ntAllowedHosts" placeholder="127.0.0.1, 10.0.0.0/8, *.example.com" />
+        </label>
+        <label>SQLite 文件目录 (留空不限制，填写后仅允许该目录内的文件)
+          <input v-model="form.ntSqliteDir" placeholder="data/sqlite" />
+        </label>
+        <label>查询超时 (秒) <input v-model.number="form.ntTimeout" type="number" min="1" /></label>
+        <label>连接超时 (秒) <input v-model.number="form.ntConnectTimeout" type="number" min="1" /></label>
+      </div>
+      <p class="hint">
+        通道地址：<code>/ntunnel_mysql.php</code>、<code>/ntunnel_pgsql.php</code>、<code>/ntunnel_sqlite.php</code>
+      </p>
+      <div class="actions">
+        <button @click="save">保存设置</button>
+      </div>
       <p class="hint">{{ result }}</p>
     </div>
   </section>
@@ -57,6 +84,11 @@ const form = reactive({
   adminAllowed: '',
   logCap: 2000,
   dialTimeout: 5000,
+  ntEnabled: true,
+  ntAllowedHosts: '',
+  ntSqliteDir: '',
+  ntTimeout: 600,
+  ntConnectTimeout: 15,
 })
 const result = ref('')
 
@@ -101,6 +133,13 @@ function syncFromState() {
   form.adminAllowed = (cfg.admin?.allowedIP || []).join(',')
   form.logCap = cfg.accessLogCapacity || 2000
   form.dialTimeout = cfg.dialTimeoutMs || 5000
+
+  const nt = cfg.ntunnel || {}
+  form.ntEnabled = nt.enabled !== false
+  form.ntAllowedHosts = (nt.allowedHosts || []).join(',')
+  form.ntSqliteDir = nt.sqliteDir || ''
+  form.ntTimeout = nt.timeoutSec || 600
+  form.ntConnectTimeout = nt.connectTimeoutSec || 15
 }
 
 async function save() {
@@ -114,6 +153,14 @@ async function save() {
     cfg.admin.allowedIP = splitList(form.adminAllowed)
     cfg.accessLogCapacity = form.logCap || 2000
     cfg.dialTimeoutMs = form.dialTimeout || 5000
+    cfg.ntunnel = {
+      ...(cfg.ntunnel || {}),
+      enabled: !!form.ntEnabled,
+      allowedHosts: splitList(form.ntAllowedHosts),
+      sqliteDir: (form.ntSqliteDir || '').trim(),
+      timeoutSec: Number(form.ntTimeout) || 600,
+      connectTimeoutSec: Number(form.ntConnectTimeout) || 15,
+    }
     const res = await api.saveConfig(cfg)
     result.value = res.restartRequired
       ? '已保存。监听地址/代理或管理账号修改需要重启服务生效。'

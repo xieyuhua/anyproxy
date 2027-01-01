@@ -22,7 +22,7 @@
             <td class="mono">{{ e.target || '' }}</td>
             <td><span class="badge" :class="e.action">{{ e.action }}</span></td>
             <td class="mono">{{ formatBytes(e.bytesIn) }} / {{ formatBytes(e.bytesOut) }}</td>
-            <td class="mono">{{ (e.durationMs || 0).toFixed(1) }}ms</td>
+            <td class="mono">{{ formatElapsed(e.durationMs) }}</td>
             <td class="mono err">{{ e.error || '' }}</td>
           </tr>
         </tbody>
@@ -35,7 +35,7 @@
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '@/api/client'
-import { formatBytes, formatTime } from '@/utils/format'
+import { formatBytes, formatTime, formatElapsed } from '@/utils/format'
 
 const entries = ref([])
 const limit = ref(200)

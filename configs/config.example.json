@@ -26,6 +26,13 @@
   "maxConnsPerIP": 0,
   "accessLogCapacity": 2000,
   "dialTimeoutMs": 5000,
+  "ntunnel": {
+    "enabled": true,
+    "allowedHosts": ["127.0.0.1", "10.0.0.0/8"],
+    "sqliteDir": "",
+    "timeoutSec": 600,
+    "connectTimeoutSec": 15
+  },
   "rateLimitKBps": 0,
   "portRateLimits": [
     { "listen": "1080", "rateLimitKBps": 512 },

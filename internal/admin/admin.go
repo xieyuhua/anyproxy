@@ -26,6 +26,7 @@ import (
 	"github.com/wzshiming/anyproxy/internal/forward"
 	"github.com/wzshiming/anyproxy/internal/guard"
 	"github.com/wzshiming/anyproxy/internal/iptables"
+	"github.com/wzshiming/anyproxy/internal/ntunnel"
 	"github.com/wzshiming/anyproxy/internal/portlimit"
 )
 
@@ -106,8 +107,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.handler(mux),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		WriteTimeout:      30 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 	s.mu.Lock()
@@ -145,6 +146,7 @@ func (s *Server) Config() *config.Config {
 	c.Forwards = append([]config.ForwardRule(nil), s.cfg.Forwards...)
 	c.Whitelist = append([]string(nil), s.cfg.Whitelist...)
 	c.Blocked = append([]string(nil), s.cfg.Blocked...)
+	c.NTunnel.AllowedHosts = append([]string(nil), s.cfg.NTunnel.AllowedHosts...)
 	return &c
 }
 
@@ -247,6 +249,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/portlimits/preview", s.handlePortLimitsPreview)
 	mux.HandleFunc("/api/portlimits/apply", s.handlePortLimitsApply)
 	mux.HandleFunc("/api/portlimits/active", s.handlePortLimitsActive)
+
+	tunnelOpts := ntunnel.Options{
+		Config: func() *config.NTunnelConfig {
+			cfg := s.Config()
+			return &cfg.NTunnel
+		},
+		Logger: s.logger,
+	}
+	mux.Handle("/ntunnel_mysql.php", ntunnel.NewHTTPHandler(ntunnel.MySQL, tunnelOpts))
+	mux.Handle("/ntunnel_pgsql.php", ntunnel.NewHTTPHandler(ntunnel.Pgsql, tunnelOpts))
+	mux.Handle("/ntunnel_sqlite.php", ntunnel.NewHTTPHandler(ntunnel.SQLite, tunnelOpts))
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)
@@ -305,6 +319,10 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if !s.authorized(r, cfg) {
+			if strings.HasPrefix(path, "/ntunnel_") {
+				// Navicat's HTTP tunnel asks for credentials via Basic auth.
+				w.Header().Set("WWW-Authenticate", `Basic realm="anyproxy"`)
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}

@@ -19,6 +19,32 @@ export function formatDuration(sec) {
   return `${s}s`
 }
 
+// formatElapsed formats a millisecond duration in a compact, human readable
+// form: 0.8ms, 32ms, 3.5s, 2m 5s, 1h 3m.
+export function formatElapsed(ms) {
+  const v = Number(ms || 0)
+  if (!isFinite(v) || v <= 0) return '0ms'
+  if (v < 1) return `${v.toFixed(2)}ms`
+  if (v < 10) return `${v.toFixed(1)}ms`
+  if (v < 1000) return `${Math.round(v)}ms`
+  if (v < 10000) return `${(v / 1000).toFixed(1)}s`
+  if (v < 60000) {
+    const s = Math.round(v / 1000)
+    return s >= 60 ? '1m' : `${s}s`
+  }
+  if (v < 3600000) {
+    const total = Math.round(v / 1000)
+    const m = Math.floor(total / 60)
+    const s = total % 60
+    if (m >= 60) return '1h'
+    return s ? `${m}m ${s}s` : `${m}m`
+  }
+  const total = Math.round(v / 60000)
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  return m ? `${h}h ${m}m` : `${h}h`
+}
+
 export function formatTime(t) {
   if (!t) return ''
   return new Date(t).toLocaleString()
