@@ -8,6 +8,7 @@ anyproxy/
 │   ├── proxies/          # 协议实现（http / socks4 / socks5 / ssh / shadowsocks）及注册表
 │   └── pprof/             # pprof 调试协议
 ├── internal/              # 仅本项目可用（Go internal 约束）
+│   ├── auth/              # 管理员密码 bcrypt 哈希与登录限流
 │   ├── accesslog/         # 内存环形访问日志（代理 + 转发连接）
 │   ├── actives/           # 活跃连接追踪（总览实时连接与端口映射）
 │   ├── portlimit/         # 按端口限速解析（端口→KB/s）

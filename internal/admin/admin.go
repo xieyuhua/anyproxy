@@ -21,6 +21,7 @@ import (
 
 	"github.com/wzshiming/anyproxy/internal/accesslog"
 	"github.com/wzshiming/anyproxy/internal/actives"
+	"github.com/wzshiming/anyproxy/internal/auth"
 	"github.com/wzshiming/anyproxy/internal/config"
 	"github.com/wzshiming/anyproxy/internal/forward"
 	"github.com/wzshiming/anyproxy/internal/guard"
@@ -41,10 +42,10 @@ type Server struct {
 	logger     *log.Logger
 	started    time.Time
 	server     *http.Server
-	ipt        *iptables.Manager
 
 	sessionsMu sync.Mutex
 	sessions   map[string]time.Time
+	throttle   *auth.Throttle
 }
 
 // Options configures the admin server.
@@ -64,6 +65,14 @@ func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = log.New(log.Writer(), "[admin] ", log.LstdFlags)
 	}
+	if opts.Config != nil {
+		// Hash a plaintext password supplied by embedders.
+		c := *opts.Config
+		if c.Admin.Password != "" {
+			c.Normalize()
+			opts.Config = &c
+		}
+	}
 	return &Server{
 		cfg:        opts.Config,
 		cfgPath:    opts.ConfigPath,
@@ -75,7 +84,7 @@ func New(opts Options) *Server {
 		logger:     opts.Logger,
 		started:    time.Now(),
 		sessions:   map[string]time.Time{},
-		ipt:        iptables.New(),
+		throttle:   auth.NewThrottle(5, time.Minute),
 	}
 }
 
@@ -95,8 +104,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	mux := http.NewServeMux()
 	s.routes(mux)
 	srv := &http.Server{
-		Handler:           s.authMiddleware(mux),
+		Handler:           s.handler(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	s.mu.Lock()
 	s.server = srv
@@ -169,11 +181,11 @@ func (s *Server) UpdateConfig(newCfg *config.Config) (restartRequired bool, err 
 	}
 	_, oldProxyUser, oldProxyPass := config.SplitProxyURL(old.ProxyURL)
 	_, newProxyUser, newProxyPass := config.SplitProxyURL(newCfg.ProxyURL)
+	credChanged := old.Admin.Username != newCfg.Admin.Username || old.Admin.PasswordHash != newCfg.Admin.PasswordHash
 	restartRequired = old.ProxyURL != newCfg.ProxyURL || old.Admin.Listen != newCfg.Admin.Listen ||
-		old.Admin.Username != newCfg.Admin.Username || old.Admin.Password != newCfg.Admin.Password ||
-		oldProxyUser != newProxyUser || oldProxyPass != newProxyPass
+		credChanged || oldProxyUser != newProxyUser || oldProxyPass != newProxyPass
 	// Invalidate existing sessions when credentials change.
-	if old.Admin.Username != newCfg.Admin.Username || old.Admin.Password != newCfg.Admin.Password {
+	if credChanged {
 		s.sessionsMu.Lock()
 		s.sessions = map[string]time.Time{}
 		s.sessionsMu.Unlock()
@@ -198,6 +210,9 @@ func (s *Server) applyLocked() error {
 		if err := s.forwards.Apply(cfg.Forwards); err != nil {
 			return err
 		}
+		if s.guard != nil {
+			s.forwards.SetLimiter(s.guard)
+		}
 	}
 	if s.guard != nil {
 		if err := s.guard.Update(cfg.Whitelist, cfg.Blocked, cfg.MaxConnsPerIP); err != nil {
@@ -217,6 +232,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
 	mux.HandleFunc("/api/state", s.handleState)
+	mux.HandleFunc("/api/metrics", s.handleMetrics)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/forwards", s.handleForwards)
 	mux.HandleFunc("/api/forwards/", s.handleForwardItem)
@@ -247,6 +263,23 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return
 		}
 		fileServer.ServeHTTP(w, r)
+	})
+}
+
+// handler builds the full HTTP handler chain (security headers + auth).
+func (s *Server) handler(mux http.Handler) http.Handler {
+	return securityHeaders(s.authMiddleware(mux))
+}
+
+// securityHeaders adds conservative browser hardening headers.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'")
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -291,7 +324,7 @@ func (s *Server) authorized(r *http.Request, cfg *config.Config) bool {
 				return true
 			}
 		} else if u, p, ok := r.BasicAuth(); ok {
-			if u == cfg.Admin.Username && subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Admin.Password)) == 1 {
+			if u == cfg.Admin.Username && auth.Check(cfg.Admin.PasswordHash, p) {
 				return true
 			}
 		}
@@ -326,6 +359,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	key := clientIP(r).String()
+	if s.throttle.Blocked(key) {
+		writeError(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
 	cfg := s.Config()
 	var req struct {
 		Username string `json:"username"`
@@ -335,13 +373,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if req.Username != cfg.Admin.Username ||
-		subtle.ConstantTimeCompare([]byte(req.Password), []byte(cfg.Admin.Password)) != 1 {
+	if req.Username != cfg.Admin.Username || !auth.Check(cfg.Admin.PasswordHash, req.Password) {
+		s.throttle.Fail(key)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
+	s.throttle.Reset(key)
 	tok := randomHex(24)
 	s.sessionsMu.Lock()
+	s.sweepSessionsLocked()
 	s.sessions[tok] = time.Now().Add(24 * time.Hour)
 	s.sessionsMu.Unlock()
 	http.SetCookie(w, &http.Cookie{
@@ -353,6 +393,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   86400,
 	})
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// sweepSessionsLocked removes expired sessions; caller holds sessionsMu.
+func (s *Server) sweepSessionsLocked() {
+	now := time.Now()
+	for tok, exp := range s.sessions {
+		if now.After(exp) {
+			delete(s.sessions, tok)
+		}
+	}
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -376,19 +426,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		active = s.guard.Active()
 	}
 	iptAvail := iptables.Available()
-	var live []actives.Conn
+	live := []actives.Conn{}
 	if s.actives != nil {
 		live = s.actives.List()
 	}
-	if s.forwards != nil {
-		// Forward connections are tracked in the shared tracker; make sure the
-		// manager also exposes its own (in case no shared tracker is wired).
-		if len(live) == 0 {
-			live = s.forwards.ActiveConns()
-		}
-	}
 	writeJSON(w, map[string]any{
-		"config":         cfg,
+		"config":         cfg.Sanitized(),
 		"forwardStats":   stats,
 		"activeList":     live,
 		"portMap":        s.portMappings(cfg),
@@ -399,6 +442,96 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		"uptimeSeconds":  int(time.Since(s.started).Seconds()),
 		"listenPorts":    listenPorts(cfg),
 	})
+}
+
+// handleMetrics exposes runtime counters in Prometheus text exposition
+// format (version 0.0.4) for scraping.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	cfg := s.Config()
+	var b strings.Builder
+	// header declares a metric family once (bare name) before its samples.
+	header := func(name, typ, help string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, typ)
+	}
+	sample := func(format string, args ...any) {
+		fmt.Fprintf(&b, format+"\n", args...)
+	}
+	header("anyproxy_uptime_seconds", "gauge", "Seconds since the admin server started.")
+	sample("anyproxy_uptime_seconds %d", int64(time.Since(s.started).Seconds()))
+	header("anyproxy_active_connections", "gauge", "Proxy connections currently tracked by the guard.")
+	active := 0
+	if s.guard != nil {
+		active = s.guard.Active()
+	}
+	sample("anyproxy_active_connections %d", active)
+	header("anyproxy_access_log_total", "counter", "Access log entries recorded since start.")
+	sample("anyproxy_access_log_total %d", s.logTotal())
+	if s.logs != nil {
+		header("anyproxy_access_log_entries", "gauge", "Access log entries kept in memory by action.")
+		for _, action := range []string{"allow", "deny", "error"} {
+			sample("anyproxy_access_log_entries{action=%q} %d", action, s.logs.CountAction(action))
+		}
+	}
+
+	if s.forwards != nil {
+		stats := s.forwards.Stats(cfg.Forwards)
+		header("anyproxy_forward_rule_active", "gauge", "Active connections per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_active{listen=%q} %d", st.Listen, st.Active)
+		}
+		header("anyproxy_forward_rule_accepted_total", "counter", "Accepted connections per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_accepted_total{listen=%q} %d", st.Listen, st.Accepted)
+		}
+		header("anyproxy_forward_rule_rejected_total", "counter", "Rejected connections per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_rejected_total{listen=%q} %d", st.Listen, st.Rejected)
+		}
+		header("anyproxy_forward_rule_limited_total", "counter", "Connections rejected by connection limits per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_limited_total{listen=%q} %d", st.Listen, st.Limited)
+		}
+		header("anyproxy_forward_rule_bytes_in_total", "counter", "Bytes copied client->upstream per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_bytes_in_total{listen=%q} %d", st.Listen, st.BytesIn)
+		}
+		header("anyproxy_forward_rule_bytes_out_total", "counter", "Bytes copied upstream->client per forward rule.")
+		for _, st := range stats {
+			sample("anyproxy_forward_rule_bytes_out_total{listen=%q} %d", st.Listen, st.BytesOut)
+		}
+		header("anyproxy_forward_target_healthy", "gauge", "Whether a forward target is currently healthy (1) or drained (0).")
+		for _, st := range stats {
+			for _, ts := range st.TargetStatus {
+				up := 0
+				if ts.Healthy {
+					up = 1
+				}
+				sample("anyproxy_forward_target_healthy{listen=%q,target=%q} %d", st.Listen, ts.Addr, up)
+			}
+		}
+		header("anyproxy_forward_target_conns", "gauge", "Active connections per forward target.")
+		for _, st := range stats {
+			for _, ts := range st.TargetStatus {
+				sample("anyproxy_forward_target_conns{listen=%q,target=%q} %d", st.Listen, ts.Addr, ts.Conns)
+			}
+		}
+		header("anyproxy_forward_target_fails_total", "counter", "Failed dials per forward target.")
+		for _, st := range stats {
+			for _, ts := range st.TargetStatus {
+				sample("anyproxy_forward_target_fails_total{listen=%q,target=%q} %d", st.Listen, ts.Addr, ts.TotalFails)
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write([]byte(b.String()))
 }
 
 // PortMapping describes one listening port and where it forwards to.
@@ -479,12 +612,16 @@ func (s *Server) logTotal() uint64 {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, s.Config())
+		writeJSON(w, s.Config().Sanitized())
 	case http.MethodPut, http.MethodPost:
 		var c config.Config
 		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid config: "+err.Error())
 			return
+		}
+		// Keep the stored hash when the client did not supply a new password.
+		if c.Admin.Password == "" && c.Admin.PasswordHash == "" {
+			c.Admin.PasswordHash = s.Config().Admin.PasswordHash
 		}
 		restart, err := s.UpdateConfig(&c)
 		if err != nil {
@@ -627,9 +764,6 @@ func (s *Server) handleIptablesApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.mu.Lock()
-	s.ipt = mgr
-	s.mu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "ports": ports})
 }
 
@@ -796,16 +930,6 @@ func (s *Server) handleIptablesBlock(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Apply the guard immediately too (so the block takes effect even without
-	// iptables).
-	if s.guard != nil {
-		_ = s.guard.Update(cfg.Whitelist, cfg.Blocked, cfg.MaxConnsPerIP)
-	}
-	if s.forwards != nil {
-		if m, err := forward.NewIPMatcher(cfg.Whitelist, cfg.Blocked); err == nil {
-			s.forwards.SetGlobalMatcher(m)
-		}
-	}
 	writeJSON(w, map[string]any{"ok": true, "blocked": cfg.Blocked, "iptables": iptables.Available()})
 }
 
@@ -848,14 +972,6 @@ func (s *Server) handleIptablesUnblock(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.UpdateConfig(cfg); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
-		}
-	}
-	if s.guard != nil {
-		_ = s.guard.Update(cfg.Whitelist, cfg.Blocked, cfg.MaxConnsPerIP)
-	}
-	if s.forwards != nil {
-		if m, err := forward.NewIPMatcher(cfg.Whitelist, cfg.Blocked); err == nil {
-			s.forwards.SetGlobalMatcher(m)
 		}
 	}
 	writeJSON(w, map[string]any{"ok": true, "blocked": cfg.Blocked})

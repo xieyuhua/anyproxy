@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/wzshiming/anyproxy/internal/auth"
 )
 
 // Config is the complete configuration of the proxy, admin panel and
@@ -56,11 +59,15 @@ type PortRateLimit struct {
 
 // AdminConfig configures the embedded web management panel.
 type AdminConfig struct {
-	Listen    string   `json:"listen"`
-	Username  string   `json:"username"`
-	Password  string   `json:"password"`
-	Token     string   `json:"token,omitempty"`
-	AllowedIP []string `json:"allowedIP,omitempty"`
+	Listen   string `json:"listen"`
+	Username string `json:"username"`
+	// Password is write-only: accepted on input (API/UI) and hashed into
+	// PasswordHash during Normalize; it is never persisted or returned.
+	Password string `json:"password,omitempty"`
+	// PasswordHash is the persisted bcrypt hash of the admin password.
+	PasswordHash string   `json:"passwordHash,omitempty"`
+	Token        string   `json:"token,omitempty"`
+	AllowedIP    []string `json:"allowedIP,omitempty"`
 }
 
 // ForwardRule describes a TCP port forwarder with load balancing.
@@ -76,6 +83,20 @@ type ForwardRule struct {
 	// RateLimitKBps limits each connection of this rule in KB/s. 0 = inherit
 	// the global rateLimitKBps.
 	RateLimitKBps int `json:"rateLimitKBps,omitempty"`
+	// MaxConns caps the concurrent connections accepted by this rule (all
+	// clients together). 0 = unlimited; the global maxConnsPerIP still applies.
+	MaxConns int `json:"maxConns,omitempty"`
+	// HealthCheck enables active TCP probing of the targets. Targets that fail
+	// are drained regardless of this flag (passive check).
+	HealthCheck bool `json:"healthCheck,omitempty"`
+	// CheckIntervalSec is the active probe interval in seconds (default 5).
+	CheckIntervalSec int `json:"checkIntervalSec,omitempty"`
+	// FailThreshold is the number of consecutive failures before a target is
+	// removed (default 2).
+	FailThreshold int `json:"failThreshold,omitempty"`
+	// FailTimeoutSec is the cooldown in seconds before a removed target is
+	// probed again (default 10).
+	FailTimeoutSec int `json:"failTimeoutSec,omitempty"`
 }
 
 // IsEnabled reports whether the rule should run. Missing enabled means true.
@@ -97,6 +118,19 @@ func (r ForwardRule) StrategyOrDefault() string {
 		return "random"
 	default:
 		return s
+	}
+}
+
+// Normalize fills the health check defaults of the rule.
+func (r *ForwardRule) Normalize() {
+	if r.CheckIntervalSec <= 0 {
+		r.CheckIntervalSec = 5
+	}
+	if r.FailThreshold <= 0 {
+		r.FailThreshold = 2
+	}
+	if r.FailTimeoutSec <= 0 {
+		r.FailTimeoutSec = 10
 	}
 }
 
@@ -124,6 +158,12 @@ func (r ForwardRule) Validate() error {
 	}
 	if r.RateLimitKBps < 0 {
 		return errors.New("rateLimitKBps must be >= 0")
+	}
+	if r.MaxConns < 0 {
+		return errors.New("maxConns must be >= 0")
+	}
+	if r.CheckIntervalSec < 0 || r.FailThreshold < 0 || r.FailTimeoutSec < 0 {
+		return errors.New("health check settings must be >= 0")
 	}
 	return nil
 }
@@ -175,7 +215,6 @@ func Default() *Config {
 		Admin: AdminConfig{
 			Listen:   "0.0.0.0:2323",
 			Username: "admin",
-			Password: "admin",
 		},
 		AccessLogCapacity: 2000,
 		DialTimeoutMs:     5000,
@@ -191,13 +230,22 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Admin.Listen) == "" {
 		c.Admin.Listen = def.Admin.Listen
 	}
-	if c.Admin.Username == "" && c.Admin.Password == "" && c.Admin.Token == "" {
-		c.Admin.Username = def.Admin.Username
-		c.Admin.Password = def.Admin.Password
-	}
 	// Admin panel must be reachable by everyone.
 	if c.Admin.Listen == "" || c.Admin.Listen == "127.0.0.1:8081" {
 		c.Admin.Listen = def.Admin.Listen
+	}
+	if c.Admin.Username == "" && c.Admin.Password == "" && c.Admin.PasswordHash == "" && c.Admin.Token == "" {
+		c.Admin.Username = def.Admin.Username
+	}
+	// Hash a plaintext password on input; keep an existing hash untouched.
+	if c.Admin.Password != "" {
+		if h, err := auth.Hash(c.Admin.Password); err == nil {
+			c.Admin.PasswordHash = h
+		}
+		c.Admin.Password = ""
+	}
+	if c.Admin.PasswordHash == "" && c.Admin.Token == "" {
+		c.Admin.PasswordHash = defaultAdminHash()
 	}
 	if c.AccessLogCapacity <= 0 {
 		c.AccessLogCapacity = def.AccessLogCapacity
@@ -209,6 +257,7 @@ func (c *Config) Normalize() {
 		c.Forwards[i].Name = strings.TrimSpace(c.Forwards[i].Name)
 		c.Forwards[i].Listen = strings.TrimSpace(c.Forwards[i].Listen)
 		c.Forwards[i].Strategy = c.Forwards[i].StrategyOrDefault()
+		c.Forwards[i].Normalize()
 	}
 	for i := range c.PortRateLimits {
 		c.PortRateLimits[i].Listen = strings.TrimSpace(c.PortRateLimits[i].Listen)
@@ -235,6 +284,40 @@ func (c *Config) Normalize() {
 	}
 }
 
+var (
+	defaultHashOnce sync.Once
+	defaultHashVal  string
+)
+
+// defaultAdminHash returns the bcrypt hash of the default "admin" password,
+// computed once lazily.
+func defaultAdminHash() string {
+	defaultHashOnce.Do(func() {
+		h, err := auth.Hash("admin")
+		if err == nil {
+			defaultHashVal = h
+		}
+	})
+	return defaultHashVal
+}
+
+// Sanitized returns a copy safe to expose to API clients: plaintext password
+// and hash are cleared.
+func (c *Config) Sanitized() *Config {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Admin.Password = ""
+	cp.Admin.PasswordHash = ""
+	cp.Forwards = append([]ForwardRule(nil), c.Forwards...)
+	cp.Whitelist = append([]string(nil), c.Whitelist...)
+	cp.Blocked = append([]string(nil), c.Blocked...)
+	cp.PortRateLimits = append([]PortRateLimit(nil), c.PortRateLimits...)
+	cp.PortLimits = append([]PortLimit(nil), c.PortLimits...)
+	return &cp
+}
+
 // DefaultPath resolves the config file path.
 func DefaultPath() string {
 	if p := os.Getenv("ANYPROXY_CONFIG"); p != "" {
@@ -244,22 +327,24 @@ func DefaultPath() string {
 }
 
 // Load reads the config file. If the file does not exist it returns the
-// default config and existed=false.
-func Load(path string) (*Config, bool, error) {
+// default config and existed=false. needsRewrite reports that the file on
+// disk still carries a plaintext admin password and should be saved again
+// (hashed) by the caller.
+func Load(path string) (cfg *Config, existed, needsRewrite bool, err error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		cfg := Default()
-		return cfg, false, nil
+		return Default(), false, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	cfg := &Config{}
+	cfg = &Config{}
 	if err := json.Unmarshal(b, cfg); err != nil {
-		return nil, true, fmt.Errorf("parse config %s: %w", path, err)
+		return nil, true, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	needsRewrite = cfg.Admin.Password != ""
 	cfg.Normalize()
-	return cfg, true, nil
+	return cfg, true, needsRewrite, nil
 }
 
 // Save writes the config atomically with indentation.

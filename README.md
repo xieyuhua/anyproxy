@@ -17,6 +17,11 @@ balancing, access logs and IP whitelist.
 - **Web admin panel** (default `http://0.0.0.0:2323`, login from config)
 - **High-performance TCP port forwarding with load balancing**
   - strategies: `roundrobin`, `leastconn`, `random`
+  - passive health check: failed dials drain a target after `failThreshold`
+    failures, cooldown `failTimeoutSec`, automatic recovery and failover to
+    the remaining targets; optional active TCP probing (`healthCheck`)
+  - per-rule `maxConns` cap and the global `maxConnsPerIP` limit shared with
+    the proxy listener
   - pooled 32KB copy buffers, half-close propagation
 - **Access logs** (in-memory ring, live view, per-connection bytes/duration/action)
   covering both proxy and forward connections
@@ -32,7 +37,8 @@ balancing, access logs and IP whitelist.
   `anyproxy_block` + `ANYPROXY` INPUT chain; panel can block, unblock, list
   and clear (optional timeout-based temporary blocks)
 - **Web admin panel listens on `0.0.0.0:2323`** (reachable from any host) and
-  uses account/password login (session cookie) plus HTTP Basic / Bearer token.
+  uses account/password login (session cookie, bcrypt-hashed password, failed
+  login throttling) plus HTTP Basic / Bearer token.
   The panel settings let you configure the proxy account/password
   separately from the listen address (saved as `user:pass@host:port`).
 - JSON config (`config.json`), hot-reload of forward rules and whitelist
@@ -110,7 +116,12 @@ See [`config.example.json`](config.example.json). Key parts:
       "listen": "0.0.0.0:9000",
       "targets": ["127.0.0.1:8080", "127.0.0.1:8081"],
       "strategy": "leastconn",
-      "whitelist": ["192.168.0.0/16"]
+      "whitelist": ["192.168.0.0/16"],
+      "maxConns": 500,
+      "healthCheck": true,
+      "checkIntervalSec": 5,
+      "failThreshold": 2,
+      "failTimeoutSec": 10
     }
   ]
 }
@@ -150,6 +161,7 @@ Platforms: systemd (Linux), launchd (macOS), sc.exe / Windows SCM (Windows).
 |--------|------|-------------|
 | POST | `/api/login` | login, sets session cookie |
 | GET | `/api/state` | config, forward stats, active conns, ports |
+| GET | `/api/metrics` | Prometheus text metrics (auth required) |
 | GET/PUT | `/api/config` | read/replace config and apply |
 | GET/POST | `/api/forwards` | list / add or update rule |
 | GET/PUT/DELETE | `/api/forwards/{listen}` | manage one rule |

@@ -92,6 +92,20 @@ func (l *Log) rawIndex(pos int) int {
 	return (l.next + pos) % l.cap
 }
 
+// CountAction returns how many stored entries have the given action
+// ("allow", "deny", "error").
+func (l *Log) CountAction(action string) int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	n := 0
+	for i := range l.entries {
+		if l.entries[i].Action == action {
+			n++
+		}
+	}
+	return n
+}
+
 // Len returns the number of stored entries.
 func (l *Log) Len() int {
 	l.mu.RLock()

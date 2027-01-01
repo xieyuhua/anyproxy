@@ -22,7 +22,9 @@
       <div class="grid-form">
         <label>管理面板监听 <input v-model="form.adminListen" placeholder="0.0.0.0:2323" /></label>
         <label>管理员用户名 <input v-model="form.adminUser" /></label>
-        <label>管理员密码 <input v-model="form.adminPass" type="text" /></label>
+        <label>管理员密码（留空表示不修改）
+          <input v-model="form.adminPass" type="password" autocomplete="new-password" placeholder="输入新密码后保存" />
+        </label>
         <label>管理面板允许的 IP (逗号分隔，可空)
           <input v-model="form.adminAllowed" placeholder="127.0.0.1" />
         </label>
@@ -94,7 +96,8 @@ function syncFromState() {
   form.proxyPass = p.pass
   form.adminListen = cfg.admin?.listen || ''
   form.adminUser = cfg.admin?.username || ''
-  form.adminPass = cfg.admin?.password || ''
+  form.adminPass = ''
+
   form.adminAllowed = (cfg.admin?.allowedIP || []).join(',')
   form.logCap = cfg.accessLogCapacity || 2000
   form.dialTimeout = cfg.dialTimeoutMs || 5000
@@ -107,7 +110,7 @@ async function save() {
     cfg.admin = cfg.admin || {}
     cfg.admin.listen = form.adminListen.trim()
     cfg.admin.username = form.adminUser.trim()
-    cfg.admin.password = form.adminPass
+    if (form.adminPass) cfg.admin.password = form.adminPass
     cfg.admin.allowedIP = splitList(form.adminAllowed)
     cfg.accessLogCapacity = form.logCap || 2000
     cfg.dialTimeoutMs = form.dialTimeout || 5000

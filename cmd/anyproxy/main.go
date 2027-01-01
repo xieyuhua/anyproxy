@@ -73,7 +73,7 @@ func main() {
 		return
 	}
 
-	cfg, existed, err := config.Load(configPath)
+	cfg, existed, needsRewrite, err := config.Load(configPath)
 	if err != nil {
 		logger.Fatal(err)
 	}
@@ -88,6 +88,14 @@ func main() {
 		cfg.Admin.Listen = adminAddr
 	}
 	cfg.Normalize()
+	if existed && needsRewrite {
+		// Migrate the plaintext admin password to its bcrypt hash on disk.
+		if err := config.Save(configPath, cfg); err != nil {
+			logger.Printf("failed to persist hashed admin password: %v", err)
+		} else {
+			logger.Printf("admin password migrated to bcrypt hash in %s", configPath)
+		}
+	}
 
 	if err := run(cfg, logger); err != nil {
 		logger.Fatal(err)
@@ -106,8 +114,8 @@ func run(cfg *config.Config, logger *log.Logger) error {
 
 	tracker := actives.New()
 	portLimits := portlimit.New(cfg.RateLimitKBps, cfg.PortRateLimits)
-	forwarder := forward.NewManager(nil, logs, logger, time.Duration(cfg.DialTimeoutMs)*time.Millisecond)
-	forwarder.SetActives(tracker)
+	forwarder := forward.NewManager(nil, logs, tracker, logger, time.Duration(cfg.DialTimeoutMs)*time.Millisecond)
+	forwarder.SetLimiter(g)
 	forwarder.SetGlobalRateLimitKBps(cfg.RateLimitKBps)
 	forwarder.SetPortRateLimits(portLimits)
 	forwarder.SetGlobalMatcher(mustMatcher(cfg))

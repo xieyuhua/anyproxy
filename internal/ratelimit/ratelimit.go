@@ -155,12 +155,16 @@ func (c *Conn) CloseWrite() error {
 	return nil
 }
 
-// CopyBuffer copies src to dst through a limiter (used by the forwarder).
-func CopyBuffer(ctx context.Context, dst io.Writer, src io.Reader, buf []byte, lim *Limiter) (int64, error) {
+// NewWriter wraps dst so writes are throttled by lim. A nil limiter returns
+// dst unchanged.
+func NewWriter(ctx context.Context, dst io.Writer, lim *Limiter) io.Writer {
 	if lim == nil {
-		return io.CopyBuffer(dst, src, buf)
+		return dst
 	}
-	return io.CopyBuffer(&limitedWriter{ctx: ctx, w: dst, lim: lim}, src, buf)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &limitedWriter{ctx: ctx, w: dst, lim: lim}
 }
 
 type limitedWriter struct {

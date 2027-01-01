@@ -55,22 +55,35 @@ func (g *Guard) Acquire(addr net.Addr) (bool, net.IP) {
 	if !g.Allowed(ip) {
 		return false, ip
 	}
+	if !g.AcquireIP(ip) {
+		return false, ip
+	}
+	return true, ip
+}
+
+// AcquireIP reserves a per-IP connection slot without checking the whitelist.
+// Only the global maxConnsPerIP limit is enforced; it is shared with forward
+// rules so both listeners count against the same per-IP budget. It reports
+// true when ip is nil (no slot was taken); Release must be called only for a
+// successful AcquireIP with a non-nil ip.
+func (g *Guard) AcquireIP(ip net.IP) bool {
 	if ip == nil {
-		return true, ip
+		return true
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.maxPerIP > 0 {
-		key := ip.String()
-		if g.conns == nil {
-			g.conns = map[string]int{}
-		}
-		if g.conns[key] >= g.maxPerIP {
-			return false, ip
-		}
-		g.conns[key]++
+	if g.maxPerIP <= 0 {
+		return true
 	}
-	return true, ip
+	key := ip.String()
+	if g.conns == nil {
+		g.conns = map[string]int{}
+	}
+	if g.conns[key] >= g.maxPerIP {
+		return false
+	}
+	g.conns[key]++
+	return true
 }
 
 // Release frees a connection slot.

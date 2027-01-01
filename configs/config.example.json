@@ -13,7 +13,12 @@
       "strategy": "leastconn",
       "enabled": true,
       "rateLimitKBps": 0,
-      "whitelist": ["127.0.0.1 本地", "192.168.0.0/16 内网"]
+      "whitelist": ["127.0.0.1 本地", "192.168.0.0/16 内网"],
+      "maxConns": 0,
+      "healthCheck": true,
+      "checkIntervalSec": 5,
+      "failThreshold": 2,
+      "failTimeoutSec": 10
     }
   ],
   "whitelist": [],

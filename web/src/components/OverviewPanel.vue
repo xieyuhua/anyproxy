@@ -61,18 +61,25 @@
     <div v-if="stats.length" class="table-wrap">
       <table v-label>
         <thead>
-          <tr><th>名称</th><th>监听</th><th>目标</th><th>策略</th><th>限速</th><th>活跃</th><th>接受</th><th>拒绝</th><th>入流量</th><th>出流量</th></tr>
+          <tr><th>名称</th><th>监听</th><th>目标</th><th>策略</th><th>限速</th><th>活跃</th><th>接受</th><th>拒绝</th><th>限流拒绝</th><th>入流量</th><th>出流量</th></tr>
         </thead>
         <tbody>
           <tr v-for="s in stats" :key="s.listen">
             <td>{{ s.name }}</td>
             <td class="mono">{{ s.listen }}</td>
-            <td class="mono"><span v-for="t in s.targets" :key="t">{{ t }}<br /></span></td>
+            <td class="mono">
+              <span v-for="(t, i) in s.targets" :key="t">
+                {{ t }}
+                <span v-if="s.targetStatus && s.targetStatus[i] && !s.targetStatus[i].healthy" class="badge deny">摘除</span>
+                <br />
+              </span>
+            </td>
             <td>{{ s.strategy }}</td>
             <td>{{ s.rateLimitKBps ? s.rateLimitKBps + ' KB/s' : '不限' }}</td>
             <td>{{ s.active }}</td>
             <td>{{ s.accepted }}</td>
             <td>{{ s.rejected }}</td>
+            <td>{{ s.limited || 0 }}</td>
             <td>{{ formatBytes(s.bytesIn) }}</td>
             <td>{{ formatBytes(s.bytesOut) }}</td>
           </tr>

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/wzshiming/anyproxy/internal/auth"
 )
 
 func TestNormalizeDefaults(t *testing.T) {
@@ -15,8 +17,11 @@ func TestNormalizeDefaults(t *testing.T) {
 	if c.Admin.Listen != "0.0.0.0:2323" {
 		t.Fatalf("admin listen = %q", c.Admin.Listen)
 	}
-	if c.Admin.Username != "admin" || c.Admin.Password != "admin" {
+	if c.Admin.Username != "admin" || !auth.Check(c.Admin.PasswordHash, "admin") {
 		t.Fatalf("admin credentials not defaulted: %+v", c.Admin)
+	}
+	if c.Admin.Password != "" {
+		t.Fatalf("plaintext password must not be kept: %+v", c.Admin)
 	}
 	if c.AccessLogCapacity != 2000 || c.DialTimeoutMs != 5000 {
 		t.Fatalf("limits not defaulted: %+v", c)
@@ -38,7 +43,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err := Save(path, c); err != nil {
 		t.Fatal(err)
 	}
-	got, existed, err := Load(path)
+	got, existed, _, err := Load(path)
 	if err != nil || !existed {
 		t.Fatalf("load: %v existed=%v", err, existed)
 	}
@@ -51,7 +56,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 }
 
 func TestLoadMissingReturnsDefault(t *testing.T) {
-	got, existed, err := Load(filepath.Join(t.TempDir(), "nope.json"))
+	got, existed, _, err := Load(filepath.Join(t.TempDir(), "nope.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +93,7 @@ func TestLoadInvalidJSON(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Load(path); err == nil {
+	if _, _, _, err := Load(path); err == nil {
 		t.Fatal("expected parse error")
 	}
 }

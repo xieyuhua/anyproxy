@@ -29,7 +29,6 @@ export const api = {
   state: () => request('/api/state'),
   config: () => request('/api/config'),
   saveConfig: (cfg) => request('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  forwards: () => request('/api/forwards'),
   saveForward: (rule) => request('/api/forwards', { method: 'POST', body: JSON.stringify(rule) }),
   deleteForward: (listen) =>
     request('/api/forwards/' + encodeURIComponent(listen), { method: 'DELETE' }),

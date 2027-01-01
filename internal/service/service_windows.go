@@ -35,13 +35,3 @@ func installSystemd(Options) error   { return fmt.Errorf("systemd only available
 func uninstallSystemd(Options) error { return fmt.Errorf("systemd only available on Linux") }
 func installLaunchd(Options) error   { return fmt.Errorf("launchd only available on macOS") }
 func uninstallLaunchd(Options) error { return fmt.Errorf("launchd only available on macOS") }
-
-// WindowsServiceName is exported for the SCM integration in the main binary.
-func WindowsServiceName() string { return "anyproxy" }
-
-// ServiceArgs is a helper to build the service command line.
-func ServiceArgs(configPath string) []string {
-	return []string{"-config", configPath}
-}
-
-var _ = fmt.Sprintf

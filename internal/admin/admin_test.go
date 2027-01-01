@@ -3,10 +3,12 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wzshiming/anyproxy/internal/accesslog"
@@ -20,13 +22,14 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 	cfg := config.Default()
 	cfg.Admin.Username = "admin"
 	cfg.Admin.Password = "secret"
+	cfg.Normalize()
 	cfg.Whitelist = []string{"127.0.0.1"}
 	logs := accesslog.New(100)
 	g, err := guard.New(cfg.Whitelist, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fwd := forward.NewManager(nil, logs, nil, 0)
+	fwd := forward.NewManager(nil, logs, nil, nil, 0)
 	s := New(Options{
 		Config:     cfg,
 		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
@@ -36,7 +39,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 	})
 	mux := http.NewServeMux()
 	s.routes(mux)
-	ts := httptest.NewServer(s.authMiddleware(mux))
+	ts := httptest.NewServer(s.handler(mux))
 	t.Cleanup(func() {
 		ts.Close()
 		fwd.Stop()
@@ -66,6 +69,36 @@ func doJSON(t *testing.T, c *http.Client, method, url string, body any, out any)
 		_ = json.NewDecoder(resp.Body).Decode(out)
 	}
 	return resp.StatusCode
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	_, ts := newTestServer(t)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/metrics", nil)
+	req.SetBasicAuth("admin", "secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("metrics code=%d want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("content-type=%q", ct)
+	}
+	body := new(strings.Builder)
+	if _, err := io.Copy(body, resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# TYPE anyproxy_uptime_seconds gauge",
+		"anyproxy_active_connections ",
+		"anyproxy_access_log_total ",
+	} {
+		if !strings.Contains(body.String(), want) {
+			t.Errorf("metrics missing %q\n%s", want, body.String())
+		}
+	}
 }
 
 func TestAuthRequired(t *testing.T) {
@@ -178,7 +211,7 @@ func TestConfigUpdatePersists(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("update config code=%d", code)
 	}
-	loaded, existed, err := config.Load(s.cfgPath)
+	loaded, existed, _, err := config.Load(s.cfgPath)
 	if err != nil || !existed {
 		t.Fatalf("load persisted: %v existed=%v", err, existed)
 	}

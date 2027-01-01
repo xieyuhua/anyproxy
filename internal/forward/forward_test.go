@@ -77,7 +77,7 @@ func TestPipeAndForward(t *testing.T) {
 	defer stopEcho()
 
 	logs := accesslog.New(100)
-	m := NewManager(nil, logs, nil, 2*time.Second)
+	m := NewManager(nil, logs, nil, nil, 2*time.Second)
 	defer m.Stop()
 
 	// Pick a free port to listen on.
@@ -174,7 +174,7 @@ func TestGlobalWhitelistBlocks(t *testing.T) {
 	defer stopEcho()
 
 	logs := accesslog.New(100)
-	m := NewManager(nil, logs, nil, time.Second)
+	m := NewManager(nil, logs, nil, nil, time.Second)
 	defer m.Stop()
 
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

@@ -132,11 +132,53 @@ func RemoteIP(addr net.Addr) net.IP {
 	return net.ParseIP(host)
 }
 
-// target is one load balancing endpoint.
+// target is one load balancing endpoint with passive + active health state.
 type target struct {
-	addr  string
-	conns atomic.Int64
-	fails atomic.Int64
+	addr       string
+	conns      atomic.Int64
+	fails      atomic.Int32 // consecutive failures
+	markedDown atomic.Bool
+	downUntil  atomic.Int64 // unix nanos; cooldown before half-open probing
+	totalFails atomic.Int64
+	totalOKs   atomic.Int64
+	lastErr    atomic.Pointer[string]
+}
+
+// isDown reports whether the target is inside its failure cooldown. Once the
+// cooldown expires the target is half-open: it may be picked again and the
+// next success heals it, the next failure re-arms the cooldown.
+func (t *target) isDown(now time.Time) bool {
+	return t.markedDown.Load() && now.UnixNano() < t.downUntil.Load()
+}
+
+// recordFail counts a failed attempt and marks the target down once the
+// threshold is reached. It reports whether the target transitioned to down.
+func (t *target) recordFail(threshold int, timeout time.Duration, err error) (becameDown bool) {
+	if err != nil {
+		s := err.Error()
+		t.lastErr.Store(&s)
+	}
+	t.totalFails.Add(1)
+	if int(t.fails.Add(1)) >= threshold {
+		t.downUntil.Store(time.Now().Add(timeout).UnixNano())
+		becameDown = !t.markedDown.Swap(true)
+	}
+	return becameDown
+}
+
+// recordSuccess clears the failure state. It reports whether the target
+// recovered from a down state.
+func (t *target) recordSuccess() (becameUp bool) {
+	t.fails.Store(0)
+	t.totalOKs.Add(1)
+	return t.markedDown.Swap(false)
+}
+
+// ConnLimiter enforces the per-client-IP connection limit shared with the
+// proxy listener (implemented by guard.Guard).
+type ConnLimiter interface {
+	AcquireIP(ip net.IP) bool
+	Release(ip net.IP)
 }
 
 // Rule is a compiled forward rule.
@@ -146,6 +188,10 @@ type Rule struct {
 	Strategy      string
 	Matcher       *IPMatcher
 	RateLimitKBps int
+	HealthCheck   bool
+	CheckInterval time.Duration
+	FailThreshold int
+	FailTimeout   time.Duration
 	targets       []*target
 	rr            atomic.Uint64
 }
@@ -154,6 +200,7 @@ type Rule struct {
 type Manager struct {
 	dialTimeout time.Duration
 	matcher     *IPMatcher
+	limiter     ConnLimiter
 	log         *accesslog.Log
 	actives     *actives.Tracker
 	logger      *log.Logger
@@ -169,18 +216,19 @@ type runningRule struct {
 	listener net.Listener
 	rule     *Rule
 	rateGen  uint64
+	maxConns int
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	active   atomic.Int64
-	total    atomic.Int64
 	bytesIn  atomic.Int64
 	bytesOut atomic.Int64
 	accepted atomic.Int64
 	rejected atomic.Int64
+	limited  atomic.Int64
 }
 
 // NewManager creates a forward manager.
-func NewManager(matcher *IPMatcher, lg *accesslog.Log, logger *log.Logger, dialTimeout time.Duration) *Manager {
+func NewManager(matcher *IPMatcher, lg *accesslog.Log, tracker *actives.Tracker, logger *log.Logger, dialTimeout time.Duration) *Manager {
 	if dialTimeout <= 0 {
 		dialTimeout = 5 * time.Second
 	}
@@ -191,29 +239,11 @@ func NewManager(matcher *IPMatcher, lg *accesslog.Log, logger *log.Logger, dialT
 		dialTimeout: dialTimeout,
 		matcher:     matcher,
 		log:         lg,
-		actives:     actives.New(),
+		actives:     tracker,
 		portLimit:   portlimit.New(0, nil),
 		logger:      logger,
 		rules:       map[string]*runningRule{},
 	}
-}
-
-// SetActives sets the tracker used to expose live connections.
-func (m *Manager) SetActives(t *actives.Tracker) {
-	m.mu.Lock()
-	m.actives = t
-	m.mu.Unlock()
-}
-
-// ActiveConns returns snapshots of live forward connections.
-func (m *Manager) ActiveConns() []actives.Conn {
-	m.mu.Lock()
-	t := m.actives
-	m.mu.Unlock()
-	if t == nil {
-		return nil
-	}
-	return t.List()
 }
 
 // SetGlobalMatcher replaces the global IP matcher at runtime.
@@ -239,17 +269,19 @@ func (m *Manager) SetPortRateLimits(t *portlimit.Table) {
 	m.mu.Unlock()
 }
 
+// SetLimiter installs the per-client-IP connection limiter shared with the
+// proxy listener (the global maxConnsPerIP guard).
+func (m *Manager) SetLimiter(l ConnLimiter) {
+	m.mu.Lock()
+	m.limiter = l
+	m.mu.Unlock()
+}
+
 func (m *Manager) rateGen() uint64 {
 	m.mu.Lock()
 	t := m.portLimit
 	m.mu.Unlock()
 	return t.Gen()
-}
-
-func (m *Manager) globalRateLimitKBps() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.globalRateKBps
 }
 
 // StartRule validates and starts a single rule. If a rule with the same
@@ -261,6 +293,7 @@ func (m *Manager) StartRule(rc config.ForwardRule) error {
 	if !rc.IsEnabled() {
 		return nil
 	}
+	rc.Normalize()
 	m.mu.Lock()
 	plan := m.portLimit
 	grate := m.globalRateKBps
@@ -279,6 +312,7 @@ func (m *Manager) StartRule(rc config.ForwardRule) error {
 		listener: ln,
 		rule:     rule,
 		rateGen:  m.rateGen(),
+		maxConns: rc.MaxConns,
 		cancel:   cancel,
 	}
 	m.mu.Lock()
@@ -292,6 +326,10 @@ func (m *Manager) StartRule(rc config.ForwardRule) error {
 
 	rr.wg.Add(1)
 	go m.acceptLoop(ctx, rr)
+	if rule.HealthCheck {
+		rr.wg.Add(1)
+		go m.healthLoop(ctx, rr)
+	}
 	return nil
 }
 
@@ -350,6 +388,10 @@ func rulesEqual(a, b config.ForwardRule) bool {
 	if a.Name != b.Name || a.StrategyOrDefault() != b.StrategyOrDefault() || a.RateLimitKBps != b.RateLimitKBps {
 		return false
 	}
+	if a.MaxConns != b.MaxConns || a.HealthCheck != b.HealthCheck || a.CheckIntervalSec != b.CheckIntervalSec ||
+		a.FailThreshold != b.FailThreshold || a.FailTimeoutSec != b.FailTimeoutSec {
+		return false
+	}
 	if len(a.Targets) != len(b.Targets) || len(a.Whitelist) != len(b.Whitelist) {
 		return false
 	}
@@ -385,6 +427,19 @@ func compileRule(rc config.ForwardRule, globalRateKBps int, portLimits *portlimi
 		Strategy:      rc.StrategyOrDefault(),
 		Matcher:       matcher,
 		RateLimitKBps: rate,
+		HealthCheck:   rc.HealthCheck,
+		CheckInterval: time.Duration(rc.CheckIntervalSec) * time.Second,
+		FailThreshold: rc.FailThreshold,
+		FailTimeout:   time.Duration(rc.FailTimeoutSec) * time.Second,
+	}
+	if r.CheckInterval <= 0 {
+		r.CheckInterval = 5 * time.Second
+	}
+	if r.FailThreshold <= 0 {
+		r.FailThreshold = 2
+	}
+	if r.FailTimeout <= 0 {
+		r.FailTimeout = 10 * time.Second
 	}
 	for _, t := range rc.Targets {
 		r.targets = append(r.targets, &target{addr: strings.TrimSpace(t)})
@@ -423,31 +478,48 @@ func (m *Manager) handleConn(ctx context.Context, rr *runningRule, client net.Co
 		Rule:     rr.cfg.Name,
 		Proto:    "tcp",
 	}
+	deny := func(action, reason string) {
+		rr.rejected.Add(1)
+		entry.Action = action
+		entry.Error = reason
+		entry.Duration = float64(time.Since(start).Microseconds()) / 1000
+		client.Close()
+		if m.log != nil {
+			m.log.Add(entry)
+		}
+	}
+
 	ip := RemoteIP(client.RemoteAddr())
 	m.mu.Lock()
 	global := m.matcher
+	limiter := m.limiter
 	m.mu.Unlock()
 	if !global.Allowed(ip) || !rr.rule.Matcher.Allowed(ip) {
-		rr.rejected.Add(1)
-		entry.Action = "deny"
-		entry.Error = "not in whitelist"
-		entry.Duration = float64(time.Since(start).Microseconds()) / 1000
-		client.Close()
-		if m.log != nil {
-			m.log.Add(entry)
-		}
+		deny("deny", "not in whitelist")
 		return
 	}
-	t := rr.rule.pick(rr.cfg.Listen)
-	if t == nil {
-		rr.rejected.Add(1)
-		entry.Action = "error"
-		entry.Error = "no target"
-		entry.Duration = float64(time.Since(start).Microseconds()) / 1000
-		client.Close()
-		if m.log != nil {
-			m.log.Add(entry)
+	// Per-rule concurrent connection cap (all clients together).
+	if rr.maxConns > 0 && rr.active.Load() >= int64(rr.maxConns) {
+		rr.limited.Add(1)
+		deny("deny", "rule connection limit exceeded")
+		return
+	}
+	// Per-client-IP limit shared with the proxy listener.
+	if limiter != nil && !limiter.AcquireIP(ip) {
+		rr.limited.Add(1)
+		deny("deny", "connection limit exceeded")
+		return
+	}
+	releaseLimiter := func() {
+		if limiter != nil {
+			limiter.Release(ip)
 		}
+	}
+
+	upstream, t, err := m.dial(rr, ctx)
+	if err != nil {
+		releaseLimiter()
+		deny("error", err.Error())
 		return
 	}
 	entry.Target = t.addr
@@ -456,39 +528,31 @@ func (m *Manager) handleConn(ctx context.Context, rr *runningRule, client net.Co
 	defer func() {
 		rr.active.Add(-1)
 		t.conns.Add(-1)
+		releaseLimiter()
 	}()
-
-	dialer := &net.Dialer{Timeout: m.dialTimeout}
-	upstream, err := dialer.DialContext(ctx, "tcp", t.addr)
-	if err != nil {
-		t.fails.Add(1)
-		rr.rejected.Add(1)
-		entry.Action = "error"
-		entry.Error = err.Error()
-		entry.Duration = float64(time.Since(start).Microseconds()) / 1000
-		client.Close()
-		if m.log != nil {
-			m.log.Add(entry)
-		}
-		return
-	}
 	entry.Action = "allow"
 
 	m.mu.Lock()
 	tracker := m.actives
 	m.mu.Unlock()
-	ah := tracker.Add(actives.Conn{
-		Kind:   "forward",
-		Proto:  "tcp",
-		Remote: remote,
-		Listen: rr.cfg.Listen,
-		Target: t.addr,
-		Rule:   rr.cfg.Name,
-	})
-	defer ah.Close()
+	var ah *actives.Handle
+	if tracker != nil {
+		ah = tracker.Add(actives.Conn{
+			Kind:   "forward",
+			Proto:  "tcp",
+			Remote: remote,
+			Listen: rr.cfg.Listen,
+			Target: t.addr,
+			Rule:   rr.cfg.Name,
+		})
+		defer ah.Close()
+	}
 
-	limiter := ratelimit.New(int64(rr.rule.RateLimitKBps) * 1024)
-	in, out, err := pipeCore(ctx, client, upstream, limiter, ah)
+	var rl *ratelimit.Limiter
+	if rate := rr.rule.RateLimitKBps; rate > 0 {
+		rl = ratelimit.New(int64(rate) * 1024)
+	}
+	in, out, err := pipeCore(ctx, client, upstream, rl, ah)
 	entry.BytesIn = in
 	entry.BytesOut = out
 	entry.Duration = float64(time.Since(start).Microseconds()) / 1000
@@ -500,6 +564,57 @@ func (m *Manager) handleConn(ctx context.Context, rr *runningRule, client net.Co
 	if m.log != nil {
 		m.log.Add(entry)
 	}
+}
+
+// dial picks a healthy target and connects to it, failing over across the
+// remaining targets when a dial fails. Dial failures feed the passive health
+// check; a successful dial clears the target's failure state.
+func (m *Manager) dial(rr *runningRule, ctx context.Context) (net.Conn, *target, error) {
+	n := len(rr.rule.targets)
+	if n == 0 {
+		return nil, nil, errors.New("no target")
+	}
+	tried := make(map[*target]bool, n)
+	var lastErr error
+	skippedDown := false
+	for attempt := 0; attempt < n; attempt++ {
+		t := rr.rule.pick(rr.cfg.Listen)
+		if t == nil {
+			break
+		}
+		// The strategy may return the same target (e.g. leastconn keeps
+		// picking the idle one); rotate to the next untried target.
+		for i := 0; t != nil && tried[t] && i < n; i++ {
+			t = rr.rule.nextTarget(t)
+		}
+		if t == nil || tried[t] {
+			break
+		}
+		tried[t] = true
+		if t.isDown(time.Now()) {
+			skippedDown = true
+			continue
+		}
+		dialer := &net.Dialer{Timeout: m.dialTimeout}
+		conn, err := dialer.DialContext(ctx, "tcp", t.addr)
+		if err == nil {
+			if t.recordSuccess() {
+				m.logger.Printf("forward %s: target %s recovered", rr.cfg.Listen, t.addr)
+			}
+			return conn, t, nil
+		}
+		lastErr = err
+		if t.recordFail(rr.rule.FailThreshold, rr.rule.FailTimeout, err) {
+			m.logger.Printf("forward %s: target %s marked down after dial failure: %v", rr.cfg.Listen, t.addr, err)
+		}
+	}
+	if lastErr != nil {
+		return nil, nil, lastErr
+	}
+	if skippedDown {
+		return nil, nil, errors.New("no healthy target available")
+	}
+	return nil, nil, errors.New("no target")
 }
 
 // pick selects a target according to the strategy.
@@ -522,11 +637,55 @@ func (r *Rule) pick(seed string) *target {
 		}
 		return best
 	case "random":
-		// Deterministic fallback when no RNG needed; use math/rand.
 		return r.targets[rand.Intn(n)]
 	default: // roundrobin
 		idx := r.rr.Add(1) - 1
 		return r.targets[idx%uint64(n)]
+	}
+}
+
+// nextTarget returns the target following cur in rule order.
+func (r *Rule) nextTarget(cur *target) *target {
+	n := len(r.targets)
+	for i, t := range r.targets {
+		if t == cur {
+			return r.targets[(i+1)%n]
+		}
+	}
+	return nil
+}
+
+// healthLoop actively probes down targets every CheckInterval. A successful
+// probe lets the target rejoin immediately; a failed probe renews its
+// cooldown so clients do not hit it. Healthy targets are checked passively by
+// the dial path.
+func (m *Manager) healthLoop(ctx context.Context, rr *runningRule) {
+	defer rr.wg.Done()
+	ticker := time.NewTicker(rr.rule.CheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, t := range rr.rule.targets {
+				if !t.markedDown.Load() {
+					continue
+				}
+				d := net.Dialer{Timeout: m.dialTimeout}
+				conn, err := d.DialContext(ctx, "tcp", t.addr)
+				if err != nil {
+					if !t.isDown(time.Now()) {
+						t.downUntil.Store(time.Now().Add(rr.rule.FailTimeout).UnixNano())
+					}
+					continue
+				}
+				conn.Close()
+				if t.recordSuccess() {
+					m.logger.Printf("forward %s: target %s recovered (health check)", rr.cfg.Listen, t.addr)
+				}
+			}
+		}
 	}
 }
 
@@ -550,18 +709,31 @@ func (m *Manager) Stop() {
 	}
 }
 
+// TargetStatus is the health snapshot of one load balancing target.
+type TargetStatus struct {
+	Addr       string `json:"addr"`
+	Healthy    bool   `json:"healthy"`
+	Conns      int64  `json:"conns"`
+	Fails      int    `json:"fails"`
+	TotalFails int64  `json:"totalFails"`
+	TotalOKs   int64  `json:"totalOKs"`
+	LastError  string `json:"lastError,omitempty"`
+}
+
 // Stats is a snapshot of a running rule.
 type Stats struct {
-	Name          string   `json:"name"`
-	Listen        string   `json:"listen"`
-	Targets       []string `json:"targets"`
-	Strategy      string   `json:"strategy"`
-	RateLimitKBps int      `json:"rateLimitKBps"`
-	Active        int64    `json:"active"`
-	Accepted      int64    `json:"accepted"`
-	Rejected      int64    `json:"rejected"`
-	BytesIn       int64    `json:"bytesIn"`
-	BytesOut      int64    `json:"bytesOut"`
+	Name          string         `json:"name"`
+	Listen        string         `json:"listen"`
+	Targets       []string       `json:"targets"`
+	TargetStatus  []TargetStatus `json:"targetStatus,omitempty"`
+	Strategy      string         `json:"strategy"`
+	RateLimitKBps int            `json:"rateLimitKBps"`
+	Active        int64          `json:"active"`
+	Accepted      int64          `json:"accepted"`
+	Rejected      int64          `json:"rejected"`
+	Limited       int64          `json:"limited"`
+	BytesIn       int64          `json:"bytesIn"`
+	BytesOut      int64          `json:"bytesOut"`
 }
 
 // Stats returns snapshots for all running rules in the order of cfg.Forwards,
@@ -576,19 +748,35 @@ func (m *Manager) Stats(rules []config.ForwardRule) []Stats {
 			return
 		}
 		seen[rr.cfg.Listen] = true
+		now := time.Now()
 		targets := make([]string, 0, len(rr.rule.targets))
+		status := make([]TargetStatus, 0, len(rr.rule.targets))
 		for _, t := range rr.rule.targets {
 			targets = append(targets, t.addr)
+			ts := TargetStatus{
+				Addr:       t.addr,
+				Healthy:    !t.isDown(now),
+				Conns:      t.conns.Load(),
+				Fails:      int(t.fails.Load()),
+				TotalFails: t.totalFails.Load(),
+				TotalOKs:   t.totalOKs.Load(),
+			}
+			if e := t.lastErr.Load(); e != nil {
+				ts.LastError = *e
+			}
+			status = append(status, ts)
 		}
 		out = append(out, Stats{
 			Name:          rr.cfg.Name,
 			Listen:        rr.cfg.Listen,
 			Targets:       targets,
+			TargetStatus:  status,
 			Strategy:      rr.rule.Strategy,
 			RateLimitKBps: m.effectiveRateFor(rr),
 			Active:        rr.active.Load(),
 			Accepted:      rr.accepted.Load(),
 			Rejected:      rr.rejected.Load(),
+			Limited:       rr.limited.Load(),
 			BytesIn:       rr.bytesIn.Load(),
 			BytesOut:      rr.bytesOut.Load(),
 		})
@@ -659,7 +847,7 @@ func pipeCore(ctx context.Context, client, upstream net.Conn, lim *ratelimit.Lim
 	copyDir := func(dst, src net.Conn, buf []byte, incoming bool) int64 {
 		var w io.Writer = dst
 		if lim != nil {
-			w = &limitedWriter{ctx: ctx, w: dst, lim: lim}
+			w = ratelimit.NewWriter(ctx, dst, lim)
 		}
 		if ah != nil {
 			w = &countingWriter{w: w, ah: ah, in: incoming}
@@ -684,20 +872,6 @@ func pipeCore(ctx context.Context, client, upstream net.Conn, lim *ratelimit.Lim
 	client.Close()
 	upstream.Close()
 	return in, out, firstErr
-}
-
-// limitedWriter throttles writes to the given rate.
-type limitedWriter struct {
-	ctx context.Context
-	w   io.Writer
-	lim *ratelimit.Limiter
-}
-
-func (w *limitedWriter) Write(p []byte) (int, error) {
-	if err := w.lim.Wait(w.ctx, int64(len(p))); err != nil {
-		return 0, err
-	}
-	return w.w.Write(p)
 }
 
 func closeWrite(c net.Conn) {

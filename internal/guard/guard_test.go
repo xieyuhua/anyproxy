@@ -42,3 +42,29 @@ func TestDeniedIP(t *testing.T) {
 		t.Fatal("IP outside whitelist should be denied")
 	}
 }
+
+func TestAcquireIPSharedLimit(t *testing.T) {
+	g, err := New(nil, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := net.ParseIP("127.0.0.1")
+	if !g.AcquireIP(ip) {
+		t.Fatal("first slot should be granted")
+	}
+	if g.AcquireIP(ip) {
+		t.Fatal("second slot should be refused while maxPerIP=1")
+	}
+	// Whitelist does not gate AcquireIP (the caller checks it separately).
+	if ok, _ := g.Acquire(&net.TCPAddr{IP: ip}); ok {
+		t.Fatal("Acquire must also respect the limit")
+	}
+	g.Release(ip)
+	if !g.AcquireIP(ip) {
+		t.Fatal("slot should be free after Release")
+	}
+	g.Release(ip)
+	if !g.AcquireIP(nil) {
+		t.Fatal("nil IP must always be allowed")
+	}
+}
