@@ -13,7 +13,9 @@ import (
 // execCommand 用于执行外部命令，抽成变量便于测试替换。
 var execCommand = exec.Command
 
-// systemdUnit 生成 Linux systemd 的 unit 文件内容（Restart=always、LimitNOFILE=1048576）。
+// systemdUnit 生成 Linux systemd 的 unit 文件内容（Restart=always、LimitNOFILE=1048576，
+// 并附带与 deploy/systemd/anyproxy.service 一致的权限加固：仅保留 NET_ADMIN/NET_BIND_SERVICE
+// 能力、NoNewPrivileges、ProtectSystem/ProtectHome/PrivateTmp）。
 func systemdUnit(opts Options) string {
 	execStart := opts.Executable
 	for _, a := range opts.Args {
@@ -30,6 +32,12 @@ ExecStart=%s
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

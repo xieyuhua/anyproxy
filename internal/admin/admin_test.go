@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -220,6 +221,54 @@ func TestConfigUpdatePersists(t *testing.T) {
 	}
 }
 
+func TestConfigDeepCopy(t *testing.T) {
+	s, _ := newTestServer(t)
+	cfg := s.Config()
+	cfg.Whitelist = []string{"mutated"}
+	cfg.PortRateLimits = []config.PortRateLimit{{Listen: "1080", RateLimitKBps: 1}}
+	cfg.PortLimits = []config.PortLimit{{Port: 1, Protocol: "tcp", Mode: "rate", Rate: 1, Action: "drop"}}
+	cfg.Admin.AllowedIP = []string{"mutated"}
+	cfg.Forwards = append(cfg.Forwards, config.ForwardRule{Name: "x", Listen: "1.2.3.4:1", Targets: []string{"127.0.0.1:1"}})
+	fresh := s.Config()
+	if len(fresh.Whitelist) != 1 || fresh.Whitelist[0] != "127.0.0.1" {
+		t.Fatalf("Whitelist leaked through Config(): %v", fresh.Whitelist)
+	}
+	if len(fresh.PortRateLimits) != 0 || len(fresh.PortLimits) != 0 || len(fresh.Admin.AllowedIP) != 0 || len(fresh.Forwards) != 0 {
+		t.Fatalf("slices leaked through Config(): %+v", fresh)
+	}
+}
+
+func TestUpdateConfigSaveFailureRollsBack(t *testing.T) {
+	s, _ := newTestServer(t)
+	// Make the config path unwritable: a directory cannot be replaced by os.Rename.
+	dir := filepath.Join(t.TempDir(), "cfgdir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.cfgPath = dir
+	before := s.Config().Whitelist
+	newCfg := s.Config()
+	newCfg.Whitelist = []string{"10.0.0.0/8"}
+	if _, err := s.UpdateConfig(newCfg); err == nil {
+		t.Fatal("expected Save failure")
+	}
+	after := s.Config().Whitelist
+	if len(after) != len(before) || (len(after) > 0 && after[0] != before[0]) {
+		t.Fatalf("live config not rolled back: %v -> %v", before, after)
+	}
+}
+
+func TestConfigRejectsInvalidPortLimits(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := &http.Client{}
+	cfg := s.Config()
+	cfg.PortLimits = []config.PortLimit{{Port: 0, Protocol: "tcp", Mode: "rate", Rate: 10, Action: "drop"}}
+	code := doJSONAuthed(t, c, http.MethodPut, ts.URL+"/api/config", cfg, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid portLimits code=%d want 400", code)
+	}
+}
+
 func TestLogsEndpoint(t *testing.T) {
 	s, ts := newTestServer(t)
 	s.logs.Add(accesslog.Entry{Remote: "127.0.0.1:1", Action: "allow"})
@@ -311,5 +360,15 @@ func TestStateIncludesPortMapAndActives(t *testing.T) {
 	}
 	if out.ActiveList == nil {
 		t.Fatal("activeList should be present (possibly empty)")
+	}
+}
+
+func TestHandleConfigRejectsInvalidPortLimits(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := &http.Client{}
+	cfg := s.Config()
+	cfg.PortLimits = []config.PortLimit{{Port: 0, Protocol: "tcp", Mode: "rate", Rate: 1, Action: "drop"}}
+	if code := doJSONAuthed(t, c, http.MethodPut, ts.URL+"/api/config", cfg, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid port limits via /api/config code=%d want 400", code)
 	}
 }

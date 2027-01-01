@@ -246,3 +246,24 @@ func TestNTunnelCheckSQLitePath(t *testing.T) {
 		t.Fatalf("empty sqliteDir should allow all: %v", err)
 	}
 }
+
+func TestValidatePortLimitsInConfig(t *testing.T) {
+	c := Default()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("default config should validate: %v", err)
+	}
+	c.PortLimits = []PortLimit{{Port: 80, Protocol: "tcp", Mode: "rate", Rate: 10, Action: "drop"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid port limit rejected: %v", err)
+	}
+	// Invalid rules must be rejected by Config.Validate, not only by the
+	// /api/portlimits endpoint.
+	c.PortLimits = []PortLimit{{Port: 0, Protocol: "tcp", Mode: "rate", Rate: 10, Action: "drop"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("invalid PortLimits port should be rejected by Config.Validate")
+	}
+	c.PortLimits = []PortLimit{{Port: 80, Protocol: "tcp", Mode: "bogus", Rate: 10, Action: "drop"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("invalid PortLimits mode should be rejected by Config.Validate")
+	}
+}

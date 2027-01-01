@@ -398,6 +398,9 @@ func (c *Config) Validate() error {
 	if err := c.NTunnel.Validate(); err != nil {
 		return err
 	}
+	if err := ValidatePortLimits(c.PortLimits); err != nil {
+		return err
+	}
 	return nil
 }
 

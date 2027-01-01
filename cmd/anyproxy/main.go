@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -42,7 +43,7 @@ var (
 func init() {
 	flag.StringVar(&address, "a", "", "listen on the address (overrides config proxyURL)")
 	flag.StringVar(&configPath, "config", config.DefaultPath(), "path to the JSON config file")
-	flag.StringVar(&serviceCmd, "service", "", "service management: install | uninstall | run")
+	flag.StringVar(&serviceCmd, "service", "", "service management: install | uninstall")
 	flag.StringVar(&adminAddr, "admin", "", "admin panel listen address (overrides config)")
 	flag.BoolVar(&noAdmin, "no-admin", false, "disable the admin panel")
 	flag.Parse()
@@ -246,8 +247,8 @@ func absPath(p string) string {
 	if p == "" {
 		return p
 	}
-	if a, err := os.Getwd(); err == nil {
-		return a + string(os.PathSeparator) + p
+	if a, err := filepath.Abs(p); err == nil {
+		return a
 	}
 	return p
 }

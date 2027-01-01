@@ -138,15 +138,37 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return srv.Shutdown(ctx)
 }
 
-// Config returns a deep-ish copy of the current config.
+// Config returns a deep copy of the current config.
 func (s *Server) Config() *config.Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := *s.cfg
-	c.Forwards = append([]config.ForwardRule(nil), s.cfg.Forwards...)
-	c.Whitelist = append([]string(nil), s.cfg.Whitelist...)
-	c.Blocked = append([]string(nil), s.cfg.Blocked...)
-	c.NTunnel.AllowedHosts = append([]string(nil), s.cfg.NTunnel.AllowedHosts...)
+	return cloneConfig(s.cfg)
+}
+
+// cloneConfig returns a deep copy of cfg so callers cannot mutate the
+// server's live configuration through shared slices.
+func cloneConfig(src *config.Config) *config.Config {
+	c := *src
+	c.Forwards = make([]config.ForwardRule, len(src.Forwards))
+	for i, r := range src.Forwards {
+		c.Forwards[i] = r
+		c.Forwards[i].Targets = append([]string(nil), r.Targets...)
+		c.Forwards[i].Whitelist = append([]string(nil), r.Whitelist...)
+		if r.Enabled != nil {
+			b := *r.Enabled
+			c.Forwards[i].Enabled = &b
+		}
+	}
+	c.Whitelist = append([]string(nil), src.Whitelist...)
+	c.Blocked = append([]string(nil), src.Blocked...)
+	c.PortRateLimits = append([]config.PortRateLimit(nil), src.PortRateLimits...)
+	c.PortLimits = append([]config.PortLimit(nil), src.PortLimits...)
+	c.NTunnel.AllowedHosts = append([]string(nil), src.NTunnel.AllowedHosts...)
+	if src.NTunnel.Enabled != nil {
+		b := *src.NTunnel.Enabled
+		c.NTunnel.Enabled = &b
+	}
+	c.Admin.AllowedIP = append([]string(nil), src.Admin.AllowedIP...)
 	return &c
 }
 
@@ -179,6 +201,12 @@ func (s *Server) UpdateConfig(newCfg *config.Config) (restartRequired bool, err 
 		return false, err
 	}
 	if err := config.Save(s.cfgPath, newCfg); err != nil {
+		// Persisting failed: roll back the live configuration and re-apply the
+		// previous one so memory and disk stay consistent.
+		s.mu.Lock()
+		s.cfg = old
+		s.mu.Unlock()
+		_ = s.applyLocked()
 		return false, err
 	}
 	_, oldProxyUser, oldProxyPass := config.SplitProxyURL(old.ProxyURL)

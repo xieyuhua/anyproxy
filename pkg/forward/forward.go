@@ -479,6 +479,7 @@ func compileRule(rc config.ForwardRule, globalRateKBps int, portLimits *portlimi
 // acceptLoop 接受监听器上的连接，并为每个连接启动处理协程。
 func (m *Manager) acceptLoop(ctx context.Context, rr *runningRule) {
 	defer rr.wg.Done()
+	var backoff time.Duration
 	for {
 		conn, err := rr.listener.Accept()
 		if err != nil {
@@ -491,9 +492,21 @@ func (m *Manager) acceptLoop(ctx context.Context, rr *runningRule) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			m.logger.Printf("forward %s: accept: %v", rr.cfg.Listen, err)
+			// 对临时错误做指数退避（上限 1 秒），避免如 EMFILE 时忙循环。
+			if backoff == 0 {
+				backoff = 5 * time.Millisecond
+			} else if backoff *= 2; backoff > time.Second {
+				backoff = time.Second
+			}
+			m.logger.Printf("forward %s: accept: %v (retry in %v)", rr.cfg.Listen, err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
 			continue
 		}
+		backoff = 0
 		go m.handleConn(ctx, rr, conn)
 	}
 }
@@ -583,7 +596,7 @@ func (m *Manager) handleConn(ctx context.Context, rr *runningRule, client net.Co
 	}
 
 	var rl *ratelimit.Limiter
-	if rate := rr.rule.RateLimitKBps; rate > 0 {
+	if rate := m.effectiveRateFor(rr); rate > 0 {
 		rl = ratelimit.New(int64(rate) * 1024)
 	}
 	in, out, err := pipeCore(ctx, client, upstream, rl, ah)
